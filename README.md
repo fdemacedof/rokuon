@@ -1,23 +1,63 @@
 # 録音 ROKUON
 
-Toca, extrai e copia CDs e DVDs no Linux, numa interface de terminal (Textual)
-que também abre numa janela própria, com as capas em imagem.
+Uma aplicação de visual minimalista para **ler, gravar e catalogar CDs e DVDs** no Linux.
 
-- **Toca** CDs e os álbuns extraídos, sem pausa entre faixas (GStreamer), com capa,
-  ano e ficha técnica do MusicBrainz. Playlists em `.m3u8`, com modo aleatório.
-  DVDs abrem no VLC.
-- **Extrai** CDs para FLAC, com tags e capa do MusicBrainz.
-- **Cria ISO** de DVD ou de disco de dados.
-- **Converte DVD para MKV**, sem perda (MakeMKV) ou em H.265 (HandBrake).
+Põe o disco no drive e o ROKUON toca, extrai para arquivo e organiza a sua coleção,
+com capa, ano e ficha técnica de cada álbum. A interface é feita de texto, com bordas
+finas, poucas cores e nada de enfeite. Abre numa janela própria em que as capas
+aparecem em imagem de verdade.
+
+![Tocando "Spock na escada", do Lagoa da Canoa Município de Arapiraca, de Hermeto Pascoal](docs/tocando.png)
+
+## O que faz
+
+**Ler**
+- Toca CDs e os álbuns já extraídos, sem pausa entre as faixas (GStreamer).
+- Álbuns tocam sempre na ordem; dá para começar de qualquer faixa ou ouvir uma avulsa.
+- DVDs, ISOs e vídeos abrem no VLC.
+
+**Gravar**
+- **CD → FLAC**: áudio sem perda, com tags e capa do MusicBrainz.
+- **Disco → ISO**: cópia exata de DVD ou disco de dados, com modo de resgate
+  (ddrescue) para disco riscado.
+- **DVD → MKV**: sem perda (MakeMKV) ou recomprimido em H.265 (HandBrake).
+
+**Catalogar**
+- A biblioteca é a sua pasta de músicas: os álbuns aparecem com capa, ano,
+  gravadora e número de catálogo.
+- Ficha técnica do MusicBrainz: lançamento, formato e créditos faixa a faixa.
+- Capas na proporção do disco: quadradas para CD e vinil, em pé para DVD. Sem
+  capa, é só clicar na caixa vazia e escolher uma imagem.
+- Playlists em `.m3u8` comuns, que qualquer outro tocador lê. Só elas têm
+  modo aleatório.
+
+| Ficha técnica | Playlists |
+|---|---|
+| ![Ficha técnica do MusicBrainz](docs/ficha.png) | ![O + de cada faixa abre as playlists ao lado](docs/mais.png) |
+
+### Também no terminal
+
+`disco` abre a mesma interface direto no terminal. Ali a capa é desenhada com
+blocos (sextantes, 2×3 pontos por caractere).
+
+![A interface no terminal, com a capa desenhada em blocos](docs/terminal.png)
 
 ## Uso
 
 ```sh
 rokuon            # janela própria, com as capas em imagem
-disco             # a mesma interface direto no terminal
-disco --help      # linha de comando: info, rip-cd, iso, mkv, tocar-dvd...
+disco             # a mesma interface no terminal
+disco --help      # linha de comando: info, rip-cd, ficha, iso, titulos, mkv...
 disco deps        # mostra os programas opcionais que faltam
 ```
+
+| Tecla | No tocador | Nas listas de faixas |
+|---|---|---|
+| `p` | toca / pausa | Enter: toca a partir daqui |
+| `[` `]` | faixa anterior / próxima | `s`: só esta faixa |
+| `←` `→` | volta / avança 10 s | `+`: põe numa playlist |
+| `x` | para | `c`: abre a capa · `C`: troca |
+| `a` | aleatório (só em playlist) | Del: tira da playlist · Alt+↑↓: muda a ordem |
 
 ## Instalar
 
@@ -28,12 +68,15 @@ dpkg-buildpackage -b -us -uc     # gera ../rokuon_<versão>_all.deb
 sudo apt install ../rokuon_*_all.deb
 ```
 
-As dependências estão em `debian/control`. O MakeMKV não está nos repositórios;
-para MKV sem perda, instale-o pelo Flatpak:
+As dependências estão em `debian/control` (Textual, GStreamer, GTK 3 e VTE, PIL).
+O MakeMKV não está nos repositórios; para MKV sem perda, instale-o pelo Flatpak:
 
 ```sh
 flatpak install --user flathub com.makemkv.MakeMKV
 ```
+
+DVDs comerciais costumam ser criptografados (CSS): para tocá-los, instale
+também o `libdvd-pkg`.
 
 ## Arquivos
 
@@ -41,7 +84,7 @@ flatpak install --user flathub com.makemkv.MakeMKV
 |-------------|---------|
 | `disco`     | linha de comando e motor: drive, extração, MusicBrainz, tocador, ISO e MKV |
 | `tui.py`    | interface (Textual) |
-| `janela.py` | janela GTK com terminal VTE embutido que desenha as capas por cima |
+| `janela.py` | janela GTK com terminal VTE embutido, que desenha as capas por cima |
 | `debian/`   | empacotamento, ícone, atalho e página de manual |
 
 ## Licença
