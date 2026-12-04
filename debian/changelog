@@ -1,3 +1,16 @@
+rokuon (0.8) UNRELEASED; urgency=medium
+
+  * O aviso do drive só aparece ao tentar ler um CD ou DVD; sem drive, o
+    programa abre direto na Biblioteca, sem a faixa de aviso no topo.
+  * Layout ajustável: arrastar as divisórias muda a largura do menu, da
+    lista de álbuns e da capa; clique duplo ou F2, F3 e F4 recolhem cada
+    painel. Fica salvo na configuração.
+  * Tela de reprodução: ao tocar algo, abre uma tela limpa com a capa
+    grande, o tempo, barras com as frequências do áudio (spectrum do
+    GStreamer) e as próximas faixas. Esc volta; t abre de novo.
+
+ -- felipe_ferreira <8518620+fdemacedof@users.noreply.github.com>  Fri, 04 Dec 2026 17:00:00 -0300
+
 rokuon (0.7) UNRELEASED; urgency=medium
 
   * O + das faixas abre um menu flutuante ao lado, sem cobrir a janela:

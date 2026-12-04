@@ -18,13 +18,15 @@ from pathlib import Path
 
 from rich.cells import cell_len, set_cell_size
 from rich.text import Text
-from textual import on, work
+from textual import events, on, work
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.color import Color
+from textual.css.query import NoMatches
 from textual.containers import Container, Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen, Screen
 from textual.theme import Theme
+from textual.widget import Widget
 from textual.widgets import (Button, Checkbox, ContentSwitcher, Footer, Header, Input, Label,
                              OptionList, ProgressBar, RadioButton, RadioSet, RichLog, Select,
                              SelectionList, Static)
@@ -57,6 +59,10 @@ GRUPOS = [
     ("config", "Configurações", [("cores", "◐", "Cores")]),
 ]
 SOLTOS = [("ajuda", "?", "Ajuda")]
+
+# painéis que se recolhem e mudam de largura (arrastando as divisórias); fica salvo na configuração
+LAYOUT = {"menu": 24, "menu_oculto": False, "lista": None, "lista_oculta": False,
+          "capa": None, "capa_oculta": False}
 
 # paletas completas, todas em cores sólidas: (id, nome, fundo, borda, texto, destaque)
 PALETAS = [
@@ -100,7 +106,7 @@ AJUDA = """\
 [b]Como usar[/b]
 O menu à esquerda tem quatro grupos; Enter abre um grupo (e fecha o outro).
 [b]Reproduzir[/b]     o disco no drive e as ISOs. Com um CD ou DVD no drive, o
-                programa já abre aqui.
+                programa já abre aqui; sem disco, abre na Biblioteca.
 [b]Biblioteca[/b]     os álbuns da pasta de músicas e cada playlist; "+ Nova
                 playlist" cria outra.
 [b]Ferramentas[/b]    extrair CD, copiar disco, converter DVD, programas.
@@ -126,6 +132,15 @@ vazia para escolher uma imagem; C troca a capa. A do álbum vai para a pasta del
 
 [b]Dica[/b]  Para DVD, faça a ISO primeiro e converta a partir dela: o drive lê
 o disco uma vez só, e dá para refazer a conversão sem ele.
+
+[b]Tela de reprodução[/b]
+Ao tocar algo, abre uma tela só com a capa, a faixa, o tempo e as barras do áudio.
+Esc volta para onde você estava; t (ou clicar na faixa tocando, embaixo) abre de novo.
+
+[b]Arrumar a tela[/b]
+Arraste as divisórias para mudar a largura do menu, da lista de álbuns e da capa;
+arrastar até o fim (ou clique duplo na divisória) recolhe o painel.
+F2  menu lateral     F3  lista de álbuns     F4  capa       Esc  traz o menu de volta
 
 [b]Teclas do tocador[/b]
 p  toca / pausa         \\[ ]  faixa anterior / próxima      ← →  volta / avança 10 s
@@ -394,6 +409,163 @@ class Capa(Static):
             self.app.escolhe_capa(self.alvo)
 
 
+class Divisor(Widget):
+    """Divisória entre dois painéis: arrastar muda a largura; clique duplo recolhe ou abre.
+    `alvo` é "menu", "lista" ou "capa". Sem `linha`, só aparece com o mouse em cima."""
+
+    def __init__(self, alvo, linha=False, **kw):
+        super().__init__(**kw)
+        self.alvo, self.linha = alvo, linha
+        self.arrastando, self.em_cima = False, False
+
+    def render(self):
+        car = "┃" if (self.arrastando or self.em_cima) else ("│" if self.linha else " ")
+        return Text("\n".join([car] * max(self.size.height, 1)))
+
+    def _marca(self):
+        self.set_class(self.arrastando or self.em_cima, "ativo")
+        self.refresh()
+
+    def on_enter(self, _):
+        self.em_cima = True
+        self._marca()
+
+    def on_leave(self, _):
+        self.em_cima = False
+        self._marca()
+
+    def on_click(self, e):
+        e.stop()
+        if getattr(e, "chain", 1) == 2:  # clique duplo
+            self.app.alterna_painel(self.alvo)
+
+    def on_mouse_down(self, e):
+        e.stop()
+        self.arrastando = True
+        self.capture_mouse()
+        self._marca()
+
+    def on_mouse_move(self, e):
+        if self.arrastando:
+            self.app.arrasta(self, e.screen_x)
+
+    def on_mouse_up(self, e):
+        if self.arrastando:
+            self.arrastando = False
+            self.release_mouse()
+            self._marca()
+            self.app.salva_layout()
+
+
+class Espectro(Widget):
+    """Barras do áudio que está tocando. O motor mede as frequências; aqui só se desenha,
+    com as barras caindo devagar (e descendo até o chão quando a música pausa)."""
+    BLOCOS = " ▁▂▃▄▅▆▇█"
+
+    def __init__(self, **kw):
+        super().__init__(**kw)
+        self.niveis, self.ultimo = [], 0.0
+
+    def on_mount(self):
+        self.set_interval(0.1, self._cai)
+
+    def recebe(self, v):
+        if len(v) != len(self.niveis):
+            self.niveis = [0.0] * len(v)
+        self.niveis = [x if x > n else max(x, n - 0.08) for x, n in zip(v, self.niveis)]
+        self.ultimo = time.monotonic()
+        self.refresh()
+
+    def _cai(self):
+        if any(self.niveis) and time.monotonic() - self.ultimo > 0.2:
+            self.niveis = [max(0.0, n - 0.1) for n in self.niveis]
+            self.refresh()
+
+    def render(self):
+        larg, alt = self.size
+        n = max(1, (larg + 1) // 2)  # uma coluna por barra e uma de folga
+        src = self.niveis or [0.0]
+        L = len(src)
+        vals = [max(src[int(k * L / n):max(int(k * L / n) + 1, int((k + 1) * L / n))]) for k in range(n)]
+        linhas = []
+        for r in range(alt):
+            base = (alt - 1 - r) * 8
+            chao = r == alt - 1
+            linhas.append(" ".join(self.BLOCOS[max(1 if chao else 0, min(8, round(v * alt * 8) - base))]
+                                   for v in vals))
+        return Text("\n".join(linhas))
+
+
+class BarraTocando(Horizontal):
+    """A faixa tocando, embaixo. Clique abre a tela de reprodução."""
+
+    def on_click(self):
+        self.app.abre_tela_tocando()
+
+
+class TelaTocando(Screen):
+    """Tela de reprodução limpa: capa grande, a faixa, o tempo, as barras do áudio e o que vem."""
+    BINDINGS = [
+        Binding("escape", "volta", "Voltar"),
+        Binding("p", "app.pausa", "Toca/pausa"),
+        Binding("left_square_bracket", "app.anterior", "Anterior"),
+        Binding("right_square_bracket", "app.proxima", "Próxima"),
+        Binding("x", "app.parar", "Parar"),
+        Binding("left", "app.busca(-10)", "Volta 10 s", show=False),
+        Binding("right", "app.busca(10)", "Avança 10 s", show=False),
+        Binding("a", "app.aleatorio", "Aleatório", show=False),
+        Binding("f5", "app.reler", "Reler", show=False),
+        Binding("f8", "app.ejetar", "Ejetar", show=False),
+        Binding("f9", "app.cancelar", "Cancelar tarefa", show=False),
+    ]
+
+    def __init__(self):
+        super().__init__()
+        self.tam, self.faixa = None, None
+
+    def compose(self) -> ComposeResult:
+        with Horizontal(id="np"):
+            yield Capa(id="np_capa", classes="capa")
+            with Vertical(id="np_lado"):
+                yield Static(id="np_titulo", classes="titulo")
+                yield Static(id="np_artista")
+                yield Static(id="np_album", classes="nota")
+                with Horizontal(id="np_linha"):
+                    yield Label(id="np_seg", classes="nota")
+                    yield ProgressBar(total=100, show_percentage=False, show_eta=False, id="np_prog")
+                    yield Label(id="np_dur", classes="nota")
+                yield Espectro(id="np_esp")
+                yield Static(id="np_seguir", classes="nota")
+        yield Footer()
+
+    def on_mount(self):
+        self.ajusta()
+        self.app.atualiza_tela(tudo=True)
+        self.app.liga_espectro(True)
+
+    def on_resize(self):
+        self.ajusta()
+
+    def ajusta(self):
+        """Capa do maior tamanho que cabe (até metade da largura); o resto para o texto e as barras."""
+        W, H = self.app.size
+        razao = self.app.razao or razao_celula()
+        linhas = max(6, min(H - 6, 40))
+        cols = round(linhas * razao)
+        if cols > W * 0.5:
+            cols = int(W * 0.5)
+            linhas = max(6, round(cols / razao))
+        lado = max(24, min(72, W - cols - 12))
+        self.query_one("#np").styles.height = linhas
+        self.query_one("#np_lado").styles.width = lado
+        self.query_one("#np_esp").styles.height = max(3, min(12, linhas - 12))
+        self.tam = (cols, linhas)
+        self.call_after_refresh(self.app.atualiza_tela, True)  # capa e "a seguir" na largura nova
+
+    def action_volta(self):
+        self.app.fecha_tela_tocando()
+
+
 class Ponte:
     """Conversa com a janela do ROKUON (janela.py) por um socket Unix, em JSON por linha."""
 
@@ -511,6 +683,7 @@ class PainelAlbum(Vertical):
                     yield Button("Tocar", variant="primary", classes="b_tocar")
                     yield Button("Ficha técnica", classes="b_ficha")
                     yield Button("+ Playlist", classes="b_pl")
+        yield Divisor("capa", classes="div_capa")
         yield FaixasAlbum(classes="lista faixas")
 
     @on(Button.Pressed, ".b_tocar")
@@ -662,12 +835,20 @@ class Discos(App):
         Binding("f8", "ejetar", "Ejetar"),
         Binding("f9", "cancelar", "Cancelar tarefa"),
         Binding("escape", "menu", "Menu"),
+        Binding("t", "tela_tocando", "Tocando", show=False),
+        Binding("f2", "painel('menu')", "Menu lateral", show=False),
+        Binding("f3", "painel('lista')", "Lista de álbuns", show=False),
+        Binding("f4", "painel('capa')", "Capa", show=False),
         Binding("ctrl+q", "sair", "Sair", priority=True),
     ]
     CSS = """
     Screen { background: $background; layers: base flutuante; }
     ModalScreen { background: $background 60%; }  /* diálogos deixam o app à vista, escurecido */
-    #drive { height: 3; padding: 0 2; border: round $borda; }
+    #drive { height: 3; padding: 0 2; border: round $borda; display: none; }
+    #drive.ativa { display: block; }
+    Divisor { width: 1; height: 1fr; color: $borda-suave; }
+    Divisor.ativo { color: $borda; }
+    .aviso { color: $warning; margin-bottom: 1; }
     #meio { height: 1fr; }
     #menu { width: 24; height: 1fr; border: round $borda-suave; background: $background; padding: 0; }
     #menu:focus { border: round $borda; }
@@ -714,7 +895,7 @@ class Discos(App):
     .lista { border: none; background: $background; padding: 0; scrollbar-size-vertical: 1; }
     .lista:focus { border: none; }
     .corpo { height: 1fr; }
-    .lado { width: 30; height: 1fr; border-right: solid $borda-suave; padding-right: 1; }
+    .lado { width: 30; height: 1fr; padding-right: 1; }
     .lado > .lista { height: 1fr; }
     .detalhe { width: 1fr; height: 1fr; padding-left: 2; }
     .detalhe > .lista { height: 1fr; margin-top: 1; }
@@ -730,7 +911,9 @@ class Discos(App):
     PainelAlbum .capa { width: 24; height: 12; margin-right: 2; }
     PainelAlbum > .faixas { height: 1fr; margin-top: 1; }
     PainelAlbum.largo { layout: horizontal; }
-    PainelAlbum.largo > .esq { layout: vertical; width: auto; height: 1fr; margin-right: 3; }
+    PainelAlbum.largo > .esq { layout: vertical; width: auto; height: 1fr; }
+    PainelAlbum .div_capa { display: none; }
+    PainelAlbum.largo .div_capa { display: block; margin: 0 1; }
     PainelAlbum.largo .capa { margin-right: 0; }
     PainelAlbum.largo .info { margin-top: 1; }
     PainelAlbum.largo > .faixas { width: 1fr; margin-top: 0; }
@@ -756,6 +939,18 @@ class Discos(App):
     #np_tempo { width: auto; color: $text-muted; }
     #ficha { width: 90; max-width: 95%; height: auto; max-height: 90%; padding: 1 2; background: $surface; border: round $borda; }
     #ficha_texto { height: auto; max-height: 75vh; margin-bottom: 1; }
+
+    TelaTocando { background: $background; align: center middle; }
+    #np { width: auto; height: 24; }
+    #np_capa { margin-right: 6; }
+    #np_lado { width: 60; height: 100%; align: left middle; }
+    #np_artista { margin-top: 1; }
+    #np_linha { height: 1; margin-top: 2; }
+    #np_seg, #np_dur { width: auto; }
+    #np_prog { width: 1fr; margin: 0 2; }
+    #np_prog Bar { width: 1fr; }
+    #np_esp { height: 8; margin-top: 2; color: $primary; }
+    #np_seguir { margin-top: 2; height: auto; }
     """
 
     def __init__(self):
@@ -778,6 +973,7 @@ class Discos(App):
         self.fichas, self.fichas_pedidas, self.trava_mb = {}, set(), threading.Lock()
         self.pl_nome, self.pl_faixas = None, []
         self.lado_w = 30
+        self.lay = {**LAYOUT, **self.cfg.get("layout", {})}
         self.dvd, self.tam_dvd = None, None
         self.ponte, self.razao, self.pedidos, self._capa_enviada = None, None, {}, None
 
@@ -797,6 +993,7 @@ class Discos(App):
         yield Static("Procurando o drive...", id="drive")
         with Horizontal(id="meio"):
             yield Menu(id="menu")
+            yield Divisor("menu", id="div_menu")
             with ContentSwitcher(initial="albuns", id="paginas"):
                 with Vertical(id="disco", classes="pagina"):
                     with ContentSwitcher(initial="disco_nada", id="disco_sw"):
@@ -824,6 +1021,7 @@ class Discos(App):
                 with Horizontal(id="albuns", classes="pagina corpo"):
                     with Vertical(classes="lado"):
                         yield Lista(id="lista_albuns", classes="lista")
+                    yield Divisor("lista", linha=True, id="div_lista")
                     yield PainelAlbum(id="painel_bib")
                 with Vertical(id="playlists", classes="pagina"):
                     with Vertical(classes="detalhe sem_lado"):
@@ -836,6 +1034,7 @@ class Discos(App):
                             yield Button("Apagar", id="b_pl_apagar")
                         yield FaixasPlaylist(id="pl_faixas", classes="lista")
                 with VerticalScroll(id="cd", classes="pagina"):
+                    yield Static(id="c_drive", classes="aviso")
                     yield Static("Extrai as faixas em FLAC, sem perda, com capa e tags do MusicBrainz. "
                                  "Cada faixa é conferida contra o índice do CD. Se parar no meio, "
                                  "rode de novo: o que já existe é pulado.", classes="explica")
@@ -854,6 +1053,7 @@ class Discos(App):
                         yield Button("Todas / nenhuma", id="b_todas")
                     yield SelectionList(id="c_faixas")
                 with VerticalScroll(id="iso", classes="pagina"):
+                    yield Static(id="i_drive", classes="aviso")
                     yield Static("Cópia exata do disco num arquivo .iso, com menus e extras. Neste drive "
                                  "um DVD cheio leva cerca de meia hora. O tamanho é conferido no fim.",
                                  classes="explica")
@@ -906,7 +1106,7 @@ class Discos(App):
                             yield OptionList(id="cores_texto", classes="lista")
                 with VerticalScroll(id="ajuda", classes="pagina"):
                     yield Static(AJUDA)
-        with Horizontal(id="tocando"):
+        with BarraTocando(id="tocando"):
             yield Label("", id="np_texto")
             yield ProgressBar(total=100, show_percentage=False, show_eta=False, id="np_barra")
             yield Label("", id="np_tempo")
@@ -960,14 +1160,25 @@ class Discos(App):
         self.ajusta_layout()
 
     def ajusta_layout(self):
-        """Distribui o espaço: lista lateral, capa do tamanho certo para a fonte, painel largo ou não."""
+        """Distribui o espaço: menu e lista do tamanho escolhido (ou recolhidos), capa do tamanho
+        certo para a fonte, painel largo ou não."""
         W, H = self.size
-        self.lado_w = 30 if W >= 150 else 26 if W >= 110 else 22
-        for x in self.screen_stack[0].query(".lado"):
-            x.styles.width = self.lado_w
-        self._larg_detalhe = W - 24 - 2 - 4 - self.lado_w - 3
+        lay = self.lay
+        menu = self.w("#menu")
+        menu.display = not lay["menu_oculto"]
+        menu_w = 0 if lay["menu_oculto"] else max(16, min(lay["menu"], W // 3))
+        if menu_w:
+            menu.styles.width = menu_w
+        self.lado_w = lay["lista"] or (30 if W >= 150 else 26 if W >= 110 else 22)
+        lado = self.w("#albuns .lado")
+        lado.display = not lay["lista_oculta"]
+        lado.styles.width = self.lado_w
+        base = W - menu_w - 1 - 2 - 4  # menu, divisória, borda das páginas, margem da página
+        lista = 0 if lay["lista_oculta"] else self.lado_w
+        self._larg_detalhe = base - lista - 3
         razao = self.razao or razao_celula()
-        alt = H - 1 - 3 - 1 - 2 - 3  # cabeçalho, drive, rodapé, bordas, tocador
+        drive = 3 if self.w("#drive").has_class("ativa") else 0
+        alt = H - 1 - drive - 1 - 2 - 3  # cabeçalho, drive, rodapé, bordas, tocador
         linhas = min(24, alt - 3)  # DVD: a caixa máxima é quadrada; a capa em pé ocupa a altura
         tam = (round(linhas * razao), linhas) if linhas >= 6 else None
         if tam != self.tam_dvd:
@@ -975,9 +1186,16 @@ class Discos(App):
             if self.dvd:
                 self.mostra_capa(self.w("#dvd_capa", Capa), self.dvd, tam)
         for p in self.paineis():
-            larg = W - 24 - 2 - 4 - (self.lado_w + 3 if p.id == "painel_bib" else 0)
+            larg = base - (lista + 3 if p.id == "painel_bib" else 0)
+            p._larg = larg
             largo = larg >= 100
-            if largo:
+            if largo and lay["capa"]:  # tamanho escolhido arrastando a divisória
+                cols = int(lay["capa"] * larg)
+                linhas = round(cols / razao)
+                if linhas > alt - 9:
+                    linhas = alt - 9
+                    cols = round(linhas * razao)
+            elif largo:
                 linhas = min(22, alt - 9)
                 cols = round(linhas * razao)
                 if cols > larg * 0.45:
@@ -989,13 +1207,64 @@ class Discos(App):
                 if cols > larg - 30:
                     cols = larg - 30
                     linhas = round(cols / razao)
-            tam = (cols, linhas) if linhas >= 6 and cols >= 10 else None
+            tam = (cols, linhas) if linhas >= 6 and cols >= 10 and not lay["capa_oculta"] else None
             p.set_class(largo, "largo")
-            p.query_one(".info").styles.width = cols if (largo and tam) else "1fr"
+            p.query_one(".info").styles.width = (cols if tam else 34) if largo else "1fr"
             if tam != p.tam_capa:
                 p.tam_capa = tam
                 if p.album:
                     self.mostra_capa(p.query_one(".capa", Capa), p.album, tam)
+
+    # ---------- painéis: recolher e mudar de largura ----------
+
+    def arrasta(self, div, x):
+        """Divisória arrastada até a coluna x da tela. Estreito demais recolhe o painel."""
+        lay = self.lay
+        if div.alvo == "menu":
+            w = x - self.w("#meio").region.x
+            if w < 12:
+                lay["menu_oculto"] = True
+            else:
+                lay.update(menu_oculto=False, menu=min(w, 60))
+        elif div.alvo == "lista":
+            w = x - div.parent.content_region.x
+            if w < 12:
+                lay["lista_oculta"] = True
+            else:
+                lay.update(lista_oculta=False, lista=max(18, min(w, 80)))
+        elif div.alvo == "capa":
+            painel = div.parent
+            cols = x - 1 - painel.content_region.x
+            if cols < 10:
+                lay["capa_oculta"] = True
+            else:
+                lay.update(capa_oculta=False, capa=round(min(cols / max(painel._larg, 1), 0.75), 3))
+        self.ajusta_layout()
+        self.foco_visivel()
+
+    def alterna_painel(self, alvo):
+        chave = {"menu": "menu_oculto", "lista": "lista_oculta", "capa": "capa_oculta"}[alvo]
+        self.lay[chave] = not self.lay[chave]
+        self.ajusta_layout()
+        self.foco_visivel()
+        self.salva_layout()
+
+    def action_painel(self, alvo):
+        self.alterna_painel(alvo)
+
+    def salva_layout(self):
+        self.cfg["layout"] = dict(self.lay)
+        grava_config(self.cfg)
+
+    def foco_visivel(self):
+        """O foco não fica num painel recolhido."""
+        f = self.focused
+        if f is None or visivel(f):
+            return
+        if f.id == "menu":
+            self.entra_pagina(self.w("#paginas").current)
+        elif f.id == "lista_albuns":
+            self.w("#painel_bib .faixas").focus()
 
     # ---------- menu ----------
 
@@ -1028,8 +1297,10 @@ class Discos(App):
             return
         if pagina.startswith("pl:"):
             pagina = "playlists"
+        if pagina in ("disco", "cd", "iso") and self.info.get("tipo") == "sem drive":
+            self.notify("Drive não encontrado. Confira o cabo USB.", severity="warning")
         alvo = {
-            "albuns": "#lista_albuns",
+            "albuns": "#painel_bib .faixas" if self.lay["lista_oculta"] else "#lista_albuns",
             "playlists": "#pl_faixas" if self.pl_faixas else None,
             "cores": "#cores_paleta",
         }.get(pagina)
@@ -1055,6 +1326,8 @@ class Discos(App):
         self.w("#paginas").current = pagina
 
     def action_menu(self):
+        if self.lay["menu_oculto"]:
+            self.alterna_painel("menu")
         self.w("#menu").focus()
 
     # ---------- cores ----------
@@ -1163,7 +1436,19 @@ class Discos(App):
             "lendo": "[yellow]Lendo o disco...[/]",
             "sem drive": "[red]Drive não encontrado.[/] Confira o cabo USB.",
         }.get(tipo, "[dim]Drive vazio.[/] Coloque um disco.")
-        self.w("#drive").update(texto)
+        barra = self.w("#drive")
+        barra.update(texto)
+        com_disco = tipo in ("cd", "dvd", "dados", "lendo")
+        if barra.has_class("ativa") != com_disco:  # sem disco, nada de aviso: o drive só importa ao usá-lo
+            barra.set_class(com_disco, "ativa")
+            self.call_after_refresh(self.ajusta_layout)
+        falta = "Drive não encontrado. Confira o cabo USB." if tipo == "sem drive" else \
+            "A bandeja está aberta." if tipo == "aberto" else ""
+        for id_, serve, pede in (("#c_drive", ("cd",), "Coloque um CD de áudio no drive."),
+                                 ("#i_drive", ("dvd", "dados"), "Coloque um DVD ou disco de dados no drive.")):
+            aviso = "" if tipo in serve or tipo in ("lendo", "?") else (falta or pede)
+            self.w(id_).update(aviso)
+            self.w(id_).display = bool(aviso)
         # página Reproduzir → Disco no drive
         sw = self.w("#disco_sw")
         if tipo == "dvd":
@@ -1388,7 +1673,7 @@ class Discos(App):
     def volta_lista(self, lista):
         if lista.id == "pl_faixas":
             self.w("#menu").focus()
-        elif lista.parent.id == "painel_bib":
+        elif lista.parent.id == "painel_bib" and not self.lay["lista_oculta"]:
             self.w("#lista_albuns").focus()
         else:
             self.w("#menu").focus()
@@ -1530,12 +1815,13 @@ class Discos(App):
     def sincroniza_capa(self):
         """Diz à janela onde está a capa visível (ou que não há), só quando muda."""
         estado = None
-        if len(self.screen_stack) == 1:
-            for capa in self.screen_stack[0].query(Capa):
+        tela = self.screen
+        if not isinstance(tela, ModalScreen):
+            for capa in tela.query(Capa):
                 arq = (capa.alvo or {}).get("capa")
                 r = capa.content_region
                 menu = self.w("#escolha")
-                coberta = menu.display and bool(menu.region.intersection(r).area)
+                coberta = tela is self.screen_stack[0] and menu.display and bool(menu.region.intersection(r).area)
                 if arq and visivel(capa) and r.width and r.height and not coberta:
                     try:
                         versao = os.path.getmtime(arq)
@@ -1556,6 +1842,8 @@ class Discos(App):
                 for p in self.paineis():
                     p.tam_capa = None
                 self.ajusta_layout()
+                if self.tela_np():
+                    self.tela_np().ajusta()
         if "arquivo" in d:
             resposta = self.pedidos.pop(d["arquivo"].get("id"), None)
             if resposta:
@@ -1733,6 +2021,10 @@ class Discos(App):
             else:
                 self.fila = None
                 self.depois_de_trocar()
+        elif ev == "esp":
+            t = self.tela_np()
+            if t is not None and self.screen is t:
+                t.query_one(Espectro).recebe(d.get("v") or [])
         elif ev == "capa":
             chave, capa, alvo = self.capa_pedida.pop(d.get("id"), (None, None, None))
             if chave:
@@ -1746,17 +2038,94 @@ class Discos(App):
             return
         self.fila = fila
         self.toca_atual()
+        self.abre_tela_tocando()
 
     def toca_atual(self):
         f, prox = self.fila.atual(), self.fila.proxima()
         self.n_toca += 1
         self.motor_cmd(c="toca", n=self.n_toca, uri=f["uri"], prox=prox["uri"] if prox else None)
+        if self.tela_np():
+            self.liga_espectro(True)  # o motor pode ter sido reaberto
         self.seg, self.dur, self.tocando = 0.0, f["dur"], True
         self.depois_de_trocar()
 
     def depois_de_trocar(self):
         self.atualiza_tocando()
         self.marca_tocando()
+        if not self.fila:
+            self.fecha_tela_tocando()
+
+    # ---------- tela de reprodução ----------
+
+    def tela_np(self):
+        return next((s for s in self.screen_stack if isinstance(s, TelaTocando)), None)
+
+    def abre_tela_tocando(self):
+        if self.fila and self.tela_np() is None:
+            self.fecha_escolha(devolve_foco=False)
+            self.push_screen(TelaTocando())
+
+    def action_tela_tocando(self):
+        if self.fila:
+            self.abre_tela_tocando()
+
+    def fecha_tela_tocando(self):
+        if isinstance(self.screen, TelaTocando):
+            self.liga_espectro(False)
+            self.pop_screen()
+
+    def liga_espectro(self, liga):
+        if self.motor and self.motor.poll() is None:
+            self.motor_cmd(c="espectro", liga=liga)
+
+    def album_de(self, f):
+        if f.get("arq") in self.indice:
+            return self.indice[f["arq"]][0]
+        if (f.get("uri") or "").startswith("cdda:"):
+            return self.album_cd
+        return None
+
+    def atualiza_tela(self, tudo=False):
+        """Põe na tela de reprodução a faixa atual; `tudo` redesenha a capa e o que vem depois."""
+        t = self.tela_np()
+        if t is None or not self.fila:
+            return
+        try:
+            self._atualiza_tela(t, tudo)
+        except NoMatches:  # a tela ainda está sendo montada
+            pass
+
+    def _atualiza_tela(self, t, tudo):
+        q = t.query_one
+        f = self.fila.atual()
+        pausa = "" if self.tocando else "   [dim]❚❚ pausado[/]"
+        q("#np_titulo").update(f"{escape(f['titulo'])}{pausa}")
+        if tudo or t.faixa is not f:
+            t.faixa = f
+            q("#np_artista").update(escape(f["artista"]))
+            q("#np_album").update(escape(" · ".join(filter(None, [f["album"], f.get("ano")]))))
+            alb = self.album_de(f)
+            capa = q("#np_capa", Capa)
+            if alb:
+                self.mostra_capa(capa, alb, t.tam)
+            else:
+                capa.alvo, capa.display = None, False
+            fila = self.fila
+            seguir = [fila.faixas[i] for i in fila.ordem[fila.pos + 1:fila.pos + 4]]
+            linhas = []
+            if fila.modo == "playlist":
+                linhas.append(f"≡ {escape(fila.nome)}{' · aleatório' if fila.aleatorio else ''}")
+            if seguir:
+                linhas.append("a seguir")
+                larg = max(10, int(t.query_one("#np_lado").size.width or 40) - 10)
+                for x in seguir:
+                    tit = x["titulo"] if cell_len(x["titulo"]) <= larg else set_cell_size(x["titulo"], larg - 1) + "…"
+                    linhas.append(f"  {escape(tit)}  {tempo(x['dur'])}")
+            q("#np_seguir").update("\n".join(linhas))
+        dur = self.dur or f["dur"]
+        q("#np_seg").update(tempo(self.seg))
+        q("#np_dur").update(tempo(dur))
+        q("#np_prog", ProgressBar).update(progress=min(self.seg / dur, 1) * 100 if dur else 0)
 
     def atualiza_tocando(self):
         caixa = self.w("#tocando")
@@ -1775,6 +2144,7 @@ class Discos(App):
         dur = self.dur or f["dur"]
         self.w("#np_barra", ProgressBar).update(progress=min(self.seg / dur, 1) * 100 if dur else 0)
         self.w("#np_tempo").update(f"{tempo(self.seg)} / {tempo(dur)}")
+        self.atualiza_tela()
 
     def tocando_cd(self):
         return bool(self.fila) and self.fila.atual()["uri"].startswith("cdda:")

@@ -62,11 +62,11 @@ class Conteudo(Gtk.Overlay):
         self.term.set_colors(rgba(cores.get("texto", "#e0e0e0")), rgba(cores["fundo"]), None)
         self.add(self.term)
         self.imagem = Gtk.Image()
-        self.imagem.set_halign(Gtk.Align.START)
-        self.imagem.set_valign(Gtk.Align.START)
         self.imagem.set_no_show_all(True)
         self.add_overlay(self.imagem)
         self.set_overlay_pass_through(self.imagem, True)  # cliques vão para a interface
+        self.lugar, self.carregada = None, None  # retângulo da capa na janela; chave da imagem
+        self.connect("get-child-position", self.lugar_da_capa)
 
         # socket por onde a interface fala com a janela
         self.caminho = Path(os.environ.get("XDG_RUNTIME_DIR") or "/tmp") / f"rokuon-{os.getpid()}.sock"
@@ -136,30 +136,46 @@ class Conteudo(Gtk.Overlay):
     # ---------- capa ----------
 
     def posiciona(self):
-        """Põe a imagem sobre as células que a interface reservou, sem distorcer."""
+        """Põe a imagem sobre as células que a interface reservou, sem distorcer. A imagem só é
+        recarregada quando a capa ou o tamanho mudam; o lugar vai para o GtkOverlay pelo sinal
+        get-child-position (com margens, ele deixava a capa cortada no lugar antigo)."""
         c = self.capa
         if not c:
+            self.lugar = None
             self.imagem.hide()
             return
         cw, ch = self.term.get_char_width(), self.term.get_char_height()
         pad = self.term.get_style_context().get_padding(Gtk.StateFlags.NORMAL)
         caixa_l, caixa_a = c["w"] * cw, c["h"] * ch
         escala = self.get_scale_factor()
-        try:
-            img = GdkPixbuf.Pixbuf.new_from_file_at_scale(c["arq"], caixa_l * escala, caixa_a * escala, True)
-        except GLib.Error:
-            self.imagem.hide()
-            return
-        l, a = img.get_width() / escala, img.get_height() / escala
-        try:  # nítida em tela HiDPI (precisa do python3-gi-cairo)
-            self.imagem.set_from_surface(Gdk.cairo_surface_create_from_pixbuf(img, escala, None))
-        except (TypeError, ImportError):
-            if escala != 1:
-                img = img.scale_simple(int(l), int(a), GdkPixbuf.InterpType.HYPER)
-            self.imagem.set_from_pixbuf(img)
-        self.imagem.set_margin_start(int(pad.left + c["x"] * cw + (caixa_l - l) / 2))
-        self.imagem.set_margin_top(int(pad.top + c["y"] * ch + (caixa_a - a) / 2))
+        chave = (c["arq"], c.get("v"), caixa_l, caixa_a, escala)
+        if chave != self.carregada:
+            try:
+                img = GdkPixbuf.Pixbuf.new_from_file_at_scale(c["arq"], caixa_l * escala, caixa_a * escala, True)
+            except GLib.Error:
+                self.lugar, self.carregada = None, None
+                self.imagem.hide()
+                return
+            l, a = img.get_width() / escala, img.get_height() / escala
+            try:  # nítida em tela HiDPI (precisa do python3-gi-cairo)
+                self.imagem.set_from_surface(Gdk.cairo_surface_create_from_pixbuf(img, escala, None))
+            except (TypeError, ImportError):
+                if escala != 1:
+                    img = img.scale_simple(int(l), int(a), GdkPixbuf.InterpType.HYPER)
+                self.imagem.set_from_pixbuf(img)
+            self.carregada, self.tam_img = chave, (int(l), int(a))
+        l, a = self.tam_img
+        lugar = (int(pad.left + c["x"] * cw + (caixa_l - l) / 2), int(pad.top + c["y"] * ch + (caixa_a - a) / 2), l, a)
         self.imagem.show()
+        if lugar != self.lugar:
+            self.lugar = lugar
+            GLib.idle_add(lambda: self.queue_resize() or False)  # fora da distribuição em andamento
+
+    def lugar_da_capa(self, _overlay, filho, ret):
+        if filho is not self.imagem or not self.lugar:
+            return False
+        ret.x, ret.y, ret.width, ret.height = self.lugar
+        return True
 
     def escolhe_arquivo(self, pedido):
         topo = self.get_toplevel()

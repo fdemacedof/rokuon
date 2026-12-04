@@ -4,6 +4,7 @@ import argparse
 import csv
 import fcntl
 import json
+import math
 import os
 import re
 import shutil
@@ -851,10 +852,29 @@ def desenha_capa(arq, larg, alt, modo="sextantes"):
     return linhas
 
 
+ESP_BANDAS, ESP_PISO, ESP_FAIXAS = 1024, -80, 48
+
+
+def grupos_espectro(bandas, taxa, n=ESP_FAIXAS, f0=50, f1=16000):
+    """(início, fim, frequência central) de n faixas em escala logarítmica, sobre as bandas
+    lineares do spectrum. Faixa estreita demais fica com a banda mais próxima."""
+    passo = taxa / 2 / bandas
+    saida = []
+    for k in range(n):
+        lo, hi = f0 * (f1 / f0) ** (k / n), f0 * (f1 / f0) ** ((k + 1) / n)
+        ini, fim = int(lo / passo), int(hi / passo)
+        if fim <= ini:
+            fim = ini + 1
+        saida.append((min(ini, bandas - 1), min(fim, bandas), math.sqrt(lo * hi)))
+    return saida
+
+
 def cmd_motor(a):
     """Toca áudio e decodifica capas para a interface. Lê um comando JSON por linha no stdin:
-    toca {uri, prox, n}, prox {uri}, pausa, busca {seg}, para, capa {id, arq, larg, alt}.
-    Escreve eventos: pos, trocou (passou sozinho para a próxima), fim, erro, capa."""
+    toca {uri, prox, n}, prox {uri}, pausa, busca {seg}, para, capa {id, arq, larg, alt},
+    espectro {liga}.
+    Escreve eventos: pos, trocou (passou sozinho para a próxima), fim, erro, capa e, com o
+    espectro ligado, esp {v}: o nível de cada faixa de frequência, de 0 a 1, dos graves aos agudos."""
     import ctypes
     import threading
     signal.signal(signal.SIGTERM, signal.SIG_DFL)  # no laço do GLib a interrupção seria engolida
@@ -872,9 +892,35 @@ def cmd_motor(a):
         nula = Gst.ElementFactory.make("fakesink", None)
         nula.set_property("sync", True)
         pb.set_property("audio-sink", nula)
+    espectro = Gst.ElementFactory.make("spectrum", None)  # barras do áudio na tela de reprodução
+    if espectro is not None:
+        for nome, valor in (("bands", ESP_BANDAS), ("threshold", ESP_PISO), ("interval", 50 * Gst.MSECOND),
+                            ("post-messages", False), ("message-magnitude", True)):
+            espectro.set_property(nome, valor)
+        pb.set_property("audio-filter", espectro)
     trava = threading.Lock()
-    estado = {"prox": None, "trocando": False, "buf": b"", "n": None}
+    estado = {"prox": None, "trocando": False, "buf": b"", "n": None, "grupos": None}
     laco = GLib.MainLoop()
+
+    def mede(s):
+        """Junta as bandas lineares do spectrum em faixas de largura igual na escala musical."""
+        txt = s.to_string()  # o PyGObject não lê GstValueList: pega os números do texto
+        i = txt.find("magnitude=")
+        if i < 0:
+            return
+        try:
+            mags = [float(x) for x in txt[txt.index("{", i) + 1:txt.index("}", i)].split(",")]
+        except ValueError:
+            return
+        if estado["grupos"] is None or len(estado["grupos"][0]) != len(mags):
+            caps = espectro.get_static_pad("sink").get_current_caps()
+            taxa = caps.get_structure(0).get_value("rate") if caps else 44100
+            estado["grupos"] = (mags, grupos_espectro(len(mags), taxa))
+        v = []
+        for k, (ini, fim, f) in enumerate(estado["grupos"][1]):
+            db = max(mags[ini:fim]) + 3 * math.log2(f / 1000)  # agudos têm menos energia: compensa
+            v.append(round(min(max((db + 66) / 36, 0), 1), 2))  # medido em discos: -55 dB é o típico
+        evento("esp", v=v)
 
     def prepara_fonte(_, fonte):
         if fonte.find_property("device") is not None:  # cdda://
@@ -896,7 +942,11 @@ def cmd_motor(a):
         return True
 
     def mensagem(_, m):
-        if m.type == Gst.MessageType.STREAM_START:
+        if m.type == Gst.MessageType.ELEMENT:
+            s = m.get_structure()
+            if s is not None and s.get_name() == "spectrum":
+                mede(s)
+        elif m.type == Gst.MessageType.STREAM_START:
             with trava:
                 trocou, estado["trocando"] = estado["trocando"], False
             if trocou:
@@ -943,6 +993,8 @@ def cmd_motor(a):
                 estado["prox"], estado["trocando"] = None, False
         elif acao == "capa":
             capa(c)
+        elif acao == "espectro" and espectro is not None:
+            espectro.set_property("post-messages", bool(c.get("liga")))
 
     def entrada(_, cond):
         bloco = os.read(0, 65536) if cond & GLib.IO_IN else b""
