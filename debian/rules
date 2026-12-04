@@ -1,0 +1,33 @@
+#!/usr/bin/make -f
+# Empacotamento sem debhelper: o projeto é Python puro, não há o que compilar.
+
+PKG   := rokuon
+STAGE := debian/$(PKG)
+
+.PHONY: build clean binary binary-arch binary-indep
+
+build:
+	@true
+
+clean:
+	rm -rf $(STAGE) debian/files debian/*.substvars
+
+binary binary-arch binary-indep: build
+	rm -rf $(STAGE)
+	install -d -m 0755 $(STAGE) $(STAGE)/DEBIAN $(STAGE)/usr $(STAGE)/usr/lib $(STAGE)/usr/bin
+	install -d -m 0755 $(STAGE)/usr/lib/$(PKG) $(STAGE)/usr/share $(STAGE)/usr/share/man
+	install -d -m 0755 $(STAGE)/usr/share/man/man1 $(STAGE)/usr/share/doc $(STAGE)/usr/share/doc/$(PKG)
+	install -m 0755 disco $(STAGE)/usr/lib/$(PKG)/disco
+	install -m 0644 tui.py $(STAGE)/usr/lib/$(PKG)/tui.py
+	install -m 0644 janela.py $(STAGE)/usr/lib/$(PKG)/janela.py
+	ln -s ../lib/$(PKG)/disco $(STAGE)/usr/bin/disco
+	ln -s ../lib/$(PKG)/disco $(STAGE)/usr/bin/$(PKG)
+	gzip -9n -c debian/disco.1 > $(STAGE)/usr/share/man/man1/disco.1.gz && chmod 0644 $(STAGE)/usr/share/man/man1/disco.1.gz
+	ln -s disco.1.gz $(STAGE)/usr/share/man/man1/$(PKG).1.gz
+	install -d -m 0755 $(STAGE)/usr/share/applications $(STAGE)/usr/share/icons $(STAGE)/usr/share/icons/hicolor $(STAGE)/usr/share/icons/hicolor/scalable $(STAGE)/usr/share/icons/hicolor/scalable/apps
+	install -m 0644 debian/$(PKG).desktop $(STAGE)/usr/share/applications/$(PKG).desktop
+	install -m 0644 debian/$(PKG).svg $(STAGE)/usr/share/icons/hicolor/scalable/apps/$(PKG).svg
+	install -m 0644 debian/copyright $(STAGE)/usr/share/doc/$(PKG)/copyright
+	gzip -9n -c debian/changelog > $(STAGE)/usr/share/doc/$(PKG)/changelog.gz && chmod 0644 $(STAGE)/usr/share/doc/$(PKG)/changelog.gz
+	dpkg-gencontrol -p$(PKG) -P$(STAGE) -O$(STAGE)/DEBIAN/control
+	dpkg-deb --root-owner-group --build $(STAGE) ..

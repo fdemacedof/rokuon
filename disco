@@ -1,0 +1,1366 @@
+#!/usr/bin/python3
+"""Toca e extrai CDs e DVDs. Sem argumentos abre a interface; veja disco --help"""
+import argparse
+import csv
+import fcntl
+import json
+import os
+import re
+import shutil
+import signal
+import struct
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+DEV = os.environ.get("DISCO_DEV", "/dev/sr0")
+AGENTE = "cd-rip-script/1.0"
+MAKEMKV = "com.makemkv.MakeMKV"
+
+
+JSON = os.environ.get("DISCO_JSON") == "1"  # modo usado pela interface (tui.py)
+CACHE = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "rokuon"
+DADOS = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share") / "rokuon"
+
+
+class Erro(Exception):
+    pass
+
+
+# ---------- saída: texto com barra no terminal, ou um JSON por linha ----------
+
+def evento(tipo, /, **dados):
+    print(json.dumps({"ev": tipo, **dados}, ensure_ascii=False), flush=True)
+
+
+def avisa(texto):
+    if JSON:
+        evento("msg", texto=texto)
+    else:
+        limpa_linha()
+        print(texto, flush=True)
+
+
+def limpa_linha():
+    if sys.stdout.isatty():
+        print("\r\033[K", end="")
+
+
+class Progresso:
+    """feito/total em bytes ou segundos; item é a etapa atual (faixa, título)."""
+
+    def __init__(self, total):
+        self.total, self.ini, self.ultimo, self.item = total, time.monotonic(), 0, ""
+
+    def mostra(self, feito, frac_item=None, forca=False):
+        agora = time.monotonic()
+        if not forca and agora - self.ultimo < 0.25:
+            return
+        self.ultimo = agora
+        f = min(max(feito / self.total, 0), 1) if self.total else 0
+        seg = agora - self.ini
+        resta = seg * (1 - f) / f if f > 0.01 else None
+        if JSON:
+            evento("prog", frac=f, item=self.item, frac_item=frac_item, resta=resta, seg=seg)
+        elif sys.stdout.isatty():
+            larg = 28
+            cheio = int(f * larg)
+            falta = f" faltam {mmss(resta)}" if resta is not None else ""
+            limpa_linha()
+            print(f"[{'█' * cheio}{'░' * (larg - cheio)}] {f:4.0%}{falta}  {self.item[:30]}",
+                  end="", flush=True)
+
+    def fim(self):
+        self.mostra(self.total, 1.0, forca=True)
+        if not JSON:
+            limpa_linha()
+
+
+# ---------- utilidades ----------
+
+def pasta_xdg(tipo):
+    r = subprocess.run(["xdg-user-dir", tipo], capture_output=True, text=True)
+    return Path(r.stdout.strip() or Path.home())
+
+
+def nome_seguro(texto):
+    """Nome de arquivo sem barras, caracteres de controle ou ponto inicial."""
+    texto = re.sub(r"[\x00-\x1f\x7f]", "", texto).replace("/", "-").strip()
+    return texto.lstrip(".")[:120].strip() or "sem nome"
+
+
+def udev():
+    r = subprocess.run(["udevadm", "info", "-q", "property", "-n", DEV],
+                       capture_output=True, text=True)
+    return dict(l.split("=", 1) for l in r.stdout.splitlines() if "=" in l)
+
+
+def estado_drive():
+    """1 sem disco, 2 bandeja aberta, 3 lendo, 4 disco pronto (ioctl CDROM_DRIVE_STATUS)."""
+    try:
+        fd = os.open(DEV, os.O_RDONLY | os.O_NONBLOCK)
+    except OSError:
+        return 0
+    try:
+        return fcntl.ioctl(fd, 0x5326, 0)
+    except OSError:
+        return 0
+    finally:
+        os.close(fd)
+
+
+def exige_disco():
+    """Confere o drive pelo ioctl: /sys/block/sr0/size fica velho sem disco."""
+    for _ in range(20):
+        estado = estado_drive()
+        if estado != 3:
+            break
+        time.sleep(1)
+    if estado == 0:
+        raise Erro(f"não consegui abrir {DEV}. O drive está plugado?")
+    if estado == 2:
+        raise Erro("a bandeja está aberta.")
+    if estado != 4:
+        raise Erro("não há disco no drive (ou ele ainda não foi reconhecido).")
+    return udev()
+
+
+def exige_cd(info):
+    if int(info.get("ID_CDROM_MEDIA_TRACK_COUNT_AUDIO", 0)) == 0:
+        raise Erro("o disco no drive não tem faixas de áudio.")
+
+
+def exige_dvd(info):
+    if "ID_CDROM_MEDIA_DVD" not in info:
+        raise Erro("o disco no drive não é um DVD.")
+
+
+def exige_espaco(pasta, precisa):
+    livre = shutil.disk_usage(pasta).free
+    if livre < precisa + 500_000_000:
+        raise Erro(f"falta espaço: precisa de {precisa/1e9:.1f} GB, há {livre/1e9:.1f} GB livres.")
+
+
+def mmss(seg):
+    return f"{int(seg)//60}:{int(seg)%60:02d}"
+
+
+# ---------- info / tocar ----------
+
+def resumo():
+    nomes = {0: "sem drive", 1: "vazio", 2: "aberto", 3: "lendo"}
+    e = estado_drive()
+    if e != 4:
+        return {"tipo": nomes.get(e, "vazio")}
+    i = udev()
+    audio = int(i.get("ID_CDROM_MEDIA_TRACK_COUNT_AUDIO", 0))
+    if audio:
+        return {"tipo": "cd", "faixas": audio}
+    return {"tipo": "dvd" if "ID_CDROM_MEDIA_DVD" in i else "dados",
+            "rotulo": i.get("ID_FS_LABEL", ""), "fs": i.get("ID_FS_TYPE", ""),
+            "bytes": tamanho_disco()}
+
+
+def cmd_info(a):
+    if JSON:
+        evento("info", **resumo())
+        return
+    exige_disco()
+    r = resumo()
+    if r["tipo"] == "cd":
+        print(f"CD de áudio, {r['faixas']} faixas")
+        print("  cdplay [faixa] | cdrip")
+    else:
+        tipo = "DVD" if r["tipo"] == "dvd" else "CD/disco de dados"
+        print(f"{tipo}: {r['rotulo'] or 'sem rótulo'}, {r['bytes']/1e9:.2f} GB")
+        print("  dvdplay | dvdiso | dvdmkv")
+
+
+def cmd_tocar_cd(a):
+    i = exige_disco()
+    exige_cd(i)
+    n = int(i["ID_CDROM_MEDIA_TRACK_COUNT_AUDIO"])
+    cmd = ["nvlc", f"cdda://{DEV}"]
+    if a.faixa is not None:
+        if not 1 <= a.faixa <= n:
+            raise Erro(f"o CD tem faixas de 1 a {n}.")
+        cmd += [f":cdda-track={a.faixa}"]
+    os.execvp(cmd[0], cmd)
+
+
+def cmd_tocar_dvd(a):
+    if a.arquivo:
+        alvo = Path(a.arquivo).resolve()
+        if not alvo.exists():
+            raise Erro(f"não achei {alvo}")
+        uri = str(alvo) if alvo.suffix.lower() != ".iso" else f"dvd://{alvo}"
+    else:
+        exige_dvd(exige_disco())
+        uri = f"dvd://{DEV}"
+    subprocess.Popen(["vlc", uri], stdout=subprocess.DEVNULL,
+                     stderr=subprocess.DEVNULL, start_new_session=True)
+
+
+# ---------- extrair CD ----------
+
+def inicia_gst():
+    import gi
+    gi.require_version("Gst", "1.0")
+    from gi.repository import Gst
+    Gst.init(None)
+    return Gst
+
+
+def roda(Gst, desc, prepara=None, ao_receber_tags=None, ao_andar=None):
+    """Roda um pipeline até o fim; devolve a duração gravada em segundos."""
+    p = Gst.parse_launch(desc)
+    if prepara:
+        prepara(p)
+    bus = p.get_bus()
+    fonte = p.get_by_name("fonte")
+    p.set_state(Gst.State.PLAYING)
+    try:
+        while True:
+            m = bus.timed_pop_filtered(
+                Gst.SECOND // 4,
+                Gst.MessageType.ERROR | Gst.MessageType.EOS | Gst.MessageType.TAG)
+            if ao_andar and fonte:
+                ok, ns = fonte.query_position(Gst.Format.TIME)
+                if ok:
+                    ao_andar(ns / Gst.SECOND)
+            if m is None:
+                continue
+            if m.type == Gst.MessageType.TAG:
+                if ao_receber_tags:
+                    ao_receber_tags(m.parse_tag())
+            elif m.type == Gst.MessageType.ERROR:
+                raise Erro(m.parse_error()[0].message)
+            else:
+                ok, ns = p.query_position(Gst.Format.TIME)
+                return ns / Gst.SECOND if ok else 0
+    finally:
+        p.set_state(Gst.State.NULL)
+
+
+def le_indice(Gst):
+    achado = {}
+
+    def tags(t):
+        for k in ("musicbrainz-discid", "musicbrainz-discid-full"):
+            ok, v = t.get_string(k)
+            if ok:
+                achado[k] = v
+    roda(Gst, f"cdparanoiasrc device={DEV} track=1 num-buffers=1 ! fakesink", ao_receber_tags=tags)
+    if len(achado) < 2:
+        raise Erro("não consegui ler o índice do CD.")
+    return achado["musicbrainz-discid"], duracoes(achado["musicbrainz-discid-full"])
+
+
+def duracoes(full):
+    """'01 0B FIM INI1 INI2 ...' (hex, 75 quadros/s) -> {faixa: segundos}"""
+    c = [int(x, 16) for x in full.split()]
+    primeira, ultima, fim, inis = c[0], c[1], c[2], c[3:]
+    inis = inis[:ultima - primeira + 1] + [fim]
+    return {primeira + k: (inis[k + 1] - inis[k]) / 75 for k in range(len(inis) - 1)}
+
+
+def creditos(x):
+    return "".join(c["name"] + c.get("joinphrase", "") for c in x.get("artist-credit", []))
+
+
+def albuns(dados, discid):
+    """Transforma a resposta do MusicBrainz numa lista de álbuns."""
+    saida = []
+    for r in dados.get("releases", []):
+        for m in r.get("media", []):
+            if not any(d["id"] == discid for d in m.get("discs", [])):
+                continue
+            saida.append({
+                "id": r["id"], "artista": creditos(r) or "Artista desconhecido",
+                "album": r["title"], "data": r.get("date", ""), "pais": r.get("country", ""),
+                "disco": m.get("position", 1), "discos": len(r["media"]),
+                "faixas": {t["position"]: (t["title"], creditos(t)) for t in m["tracks"]},
+            })
+    return saida
+
+
+def pede_mb(caminho):
+    """GET na API do MusicBrainz: o JSON, {} se não existe, None se não deu para acessar."""
+    req = urllib.request.Request(f"https://musicbrainz.org/ws/2/{caminho}",
+                                 headers={"User-Agent": AGENTE})
+    for tentativa in range(5):
+        try:
+            with urllib.request.urlopen(req, timeout=20) as r:
+                return json.load(r)
+        except urllib.error.HTTPError as e:
+            if e.code in (400, 404):
+                return {}
+            motivo = f"resposta {e.code}"  # 503 = limite de acessos, passa sozinho
+        except (OSError, ValueError) as e:
+            motivo = str(e)
+        if tentativa < 4:
+            time.sleep(2 * (tentativa + 1))
+    avisa(f"Sem acesso ao MusicBrainz ({motivo}); sigo sem os dados.")
+    return None
+
+
+def consulta_mb(discid):
+    """Edições com este disco; None se o MusicBrainz não respondeu."""
+    d = pede_mb(f"discid/{discid}?inc=artist-credits+recordings&fmt=json")
+    return None if d is None else albuns(d, discid)
+
+
+def escolhe(lista):
+    if len(lista) == 1 or not sys.stdin.isatty():
+        return lista[0]
+    for k, x in enumerate(lista, 1):
+        print(f"  {k}) {x['artista']} - {x['album']} ({x['data']} {x['pais']})")
+    r = input(f"Qual edição? [1-{len(lista)}, Enter = 1] ").strip()
+    return lista[int(r) - 1 if r.isdigit() and 1 <= int(r) <= len(lista) else 0]
+
+
+def pergunta(texto, padrao):
+    if not sys.stdin.isatty():
+        return padrao
+    return input(f"{texto} [{padrao}]: ").strip() or padrao
+
+
+def album_manual(discid, durs):
+    avisa("Não achei o disco no MusicBrainz.")
+    return {"id": None, "artista": pergunta("Artista", "Artista desconhecido"),
+            "album": pergunta("Álbum", f"CD {discid[:8]}"), "data": "", "disco": 1,
+            "discos": 1, "faixas": {n: (f"Faixa {n}", "") for n in durs}}
+
+
+def baixa_capa(alb, pasta):
+    destino = pasta / "cover.jpg"
+    if alb["id"] and not destino.exists() and not baixa_capa_mb(alb["id"], destino):
+        avisa("(sem capa disponível)")
+
+
+def capa_guardada(alb, discid, pasta):
+    """Sem capa no Cover Art Archive, usa a que a pessoa escolheu para o CD na interface."""
+    if any((pasta / f"cover{e}").exists() for e in (".jpg", ".png")):
+        return
+    for chave in filter(None, (alb.get("id"), discid)):
+        for e in (".jpg", ".png"):
+            guardada = CACHE / "capas" / f"{nome_seguro(chave)}{e}"
+            if guardada.exists():
+                shutil.copyfile(guardada, pasta / f"cover{e}")
+                return
+
+
+def dimensoes_imagem(arq):
+    """(largura, altura) de um JPEG ou PNG lendo só o cabeçalho; None se não reconhecer."""
+    try:
+        with open(arq, "rb") as f:
+            cab = f.read(26)
+            if cab[:8] == b"\x89PNG\r\n\x1a\n":
+                return struct.unpack(">II", cab[16:24])
+            if cab[:2] != b"\xff\xd8":
+                return None
+            f.seek(2)
+            while True:
+                m = f.read(2)
+                if len(m) < 2 or m[0] != 0xFF:
+                    return None
+                if m[1] in (0xD8, 0x01) or 0xD0 <= m[1] <= 0xD7:
+                    continue
+                n = struct.unpack(">H", f.read(2))[0]
+                if 0xC0 <= m[1] <= 0xCF and m[1] not in (0xC4, 0xC8, 0xCC):  # SOFn
+                    a, l = struct.unpack(">xHH", f.read(5))
+                    return (l, a)
+                f.seek(n - 2, 1)
+    except (OSError, struct.error):
+        return None
+
+
+def baixa_capa_mb(mbid, destino):
+    """Frente da edição no Cover Art Archive (1200 px, ou 500 se não houver); devolve se conseguiu."""
+    dados = None
+    for tam in ("1200", "500"):
+        url = f"https://coverartarchive.org/release/{mbid}/front-{tam}"
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": AGENTE})
+            with urllib.request.urlopen(req, timeout=30) as r:
+                dados = r.read()
+            break
+        except OSError:
+            continue
+    if not dados:
+        return False
+    destino.parent.mkdir(parents=True, exist_ok=True)
+    parcial = destino.with_name(destino.name + ".part")
+    parcial.write_bytes(dados)
+    parcial.rename(destino)
+    return True
+
+
+def grava_faixa(Gst, fonte, destino, alb, n, total, ao_andar=None):
+    titulo, artista = alb["faixas"].get(n, (f"Faixa {n}", ""))
+
+    def prepara(p):
+        p.get_by_name("saida").set_property("location", str(destino))
+        t = Gst.TagList.new_empty()
+
+        def poe(k, v):
+            t.add_value(Gst.TagMergeMode.REPLACE, k, v)
+        poe(Gst.TAG_TITLE, titulo)
+        poe(Gst.TAG_ARTIST, artista or alb["artista"])
+        poe(Gst.TAG_ALBUM_ARTIST, alb["artista"])
+        poe(Gst.TAG_ALBUM, alb["album"])
+        if re.match(r"\d{4}", alb["data"]):
+            poe(Gst.TAG_DATE_TIME, Gst.DateTime.new_y(int(alb["data"][:4])))
+        # a interface acha a ficha técnica por aqui (tag registrada pela libgsttag do flacenc)
+        if alb["id"] and Gst.tag_exists("musicbrainz-albumid"):
+            poe("musicbrainz-albumid", alb["id"])
+        for k, v in ((Gst.TAG_TRACK_NUMBER, n), (Gst.TAG_TRACK_COUNT, total),
+                     (Gst.TAG_ALBUM_VOLUME_NUMBER, alb["disco"]),
+                     (Gst.TAG_ALBUM_VOLUME_COUNT, alb["discos"])):
+            t.add_value(Gst.TagMergeMode.REPLACE, k, uint(Gst, v))
+        enc = p.get_by_name("enc")
+        enc.merge_tags(t, Gst.TagMergeMode.REPLACE)
+        enc.set_tag_merge_mode(Gst.TagMergeMode.KEEP)
+    roda(Gst, f"{fonte} ! audioconvert ! flacenc name=enc ! filesink name=saida", prepara, ao_andar=ao_andar)
+
+
+def uint(Gst, v):
+    from gi.repository import GObject
+    g = GObject.Value()
+    g.init(GObject.TYPE_UINT)
+    g.set_uint(v)
+    return g
+
+
+def confere(Gst, arq, esperado):
+    """Decodifica o arquivo inteiro e compara a duração com o índice do CD."""
+    dur = roda(Gst, "filesrc name=e ! flacparse ! flacdec ! fakesink",
+               lambda p: p.get_by_name("e").set_property("location", str(arq)))
+    if abs(dur - esperado) > 0.1:
+        raise Erro(f"duração {dur:.2f}s, esperado {esperado:.2f}s")
+
+
+def le_album(a):
+    """Índice do CD + dados do MusicBrainz: (durações, lista de edições)."""
+    exige_cd(exige_disco())
+    Gst = inicia_gst()
+    discid, durs = le_indice(Gst)
+    audio = int(udev()["ID_CDROM_MEDIA_TRACK_COUNT_AUDIO"])
+    durs = {n: s for n, s in sorted(durs.items())[:audio]}
+    return Gst, discid, durs, consulta_mb(discid)
+
+
+def cmd_faixas(a):
+    _, discid, durs, lista = le_album(a)
+    lista = lista or [album_manual(discid, durs)]
+    if JSON:
+        evento("faixas", duracoes=durs, edicoes=lista, discid=discid)
+        return
+    for alb in lista:
+        print(f"{alb['artista']} - {alb['album']} {alb['data']}")
+        for n, seg in durs.items():
+            print(f"  {n:02d} {alb['faixas'].get(n, ('Faixa %d' % n, ''))[0]} ({mmss(seg)})")
+
+
+def numeros(texto, validos, oque):
+    """'1,3,5-7' -> [1, 3, 5, 6, 7]"""
+    saida = set()
+    for parte in texto.split(","):
+        m = re.fullmatch(r"\s*(\d+)(?:-(\d+))?\s*", parte)
+        if not m:
+            raise Erro(f"não entendi '{texto}'. Exemplo: 1,3,5-7")
+        saida.update(range(int(m[1]), int(m[2] or m[1]) + 1))
+    fora = sorted(saida - set(validos))
+    if fora:
+        raise Erro(f"{oque} inexistente: {fora}")
+    return sorted(saida)
+
+
+def cmd_rip_cd(a):
+    Gst, discid, durs, lista = le_album(a)
+    if lista and a.edicao:
+        if not 1 <= a.edicao <= len(lista):
+            raise Erro(f"edição inválida: há {len(lista)}.")
+        alb = lista[a.edicao - 1]
+    else:
+        alb = escolhe(lista) if lista else album_manual(discid, durs)
+    alb["artista"] = a.artista or alb["artista"]
+    alb["album"] = a.album or alb["album"]
+    total = len(durs)
+    if a.faixas:
+        durs = {n: durs[n] for n in numeros(a.faixas, durs, "faixa")}
+
+    nome = nome_seguro(alb["album"]) + (f" ({alb['data'][:4]})" if alb["data"] else "")
+    pasta = Path(a.pasta or pasta_xdg("MUSIC")) / nome_seguro(alb["artista"]) / nome
+    pasta.mkdir(parents=True, exist_ok=True)
+    exige_espaco(pasta, int(sum(durs.values()) * 176400))
+    avisa(f"{alb['artista']} - {alb['album']}: {len(durs)} faixas, {mmss(sum(durs.values()))}")
+    avisa(f"-> {pasta}")
+    baixa_capa(alb, pasta)
+    capa_guardada(alb, discid, pasta)
+
+    prog, feito, falhas = Progresso(sum(durs.values())), 0, []
+    for n, esperado in durs.items():
+        titulo = alb["faixas"].get(n, (f"Faixa {n}", ""))[0]
+        pre = f"{alb['disco']}-" if alb["discos"] > 1 else ""
+        arq = pasta / f"{pre}{n:02d} - {nome_seguro(titulo)}.flac"
+        prog.item = f"{n:02d} {titulo}"
+        if arq.exists():
+            avisa(f"  {n:02d} {titulo}: já existe, pulei")
+            feito += esperado
+            prog.mostra(feito, 1.0, forca=True)
+            continue
+        parcial = arq.with_name(arq.name + ".part")
+        prog.mostra(feito, 0.0, forca=True)
+        try:
+            grava_faixa(Gst, f"cdparanoiasrc name=fonte device={DEV} track={n} paranoia-mode=full",
+                        parcial, alb, n, total,
+                        lambda s: prog.mostra(feito + min(s, esperado), min(s / esperado, 1)))
+            confere(Gst, parcial, esperado)
+            parcial.rename(arq)
+            avisa(f"  {n:02d} {titulo} ({mmss(esperado)}): ok")
+        except Erro as e:
+            falhas.append(n)
+            avisa(f"  {n:02d} {titulo}: FALHOU ({e})")
+        finally:
+            parcial.unlink(missing_ok=True)
+        feito += esperado
+    prog.fim()
+    if falhas:
+        raise Erro(f"faixas com problema: {falhas}. Rode de novo: ele só refaz as que faltam.")
+    if alb["id"]:
+        ficha(alb["id"], discid, alb["album"])  # já deixa a ficha técnica guardada
+    termina(f"{len(durs)} faixas extraídas e conferidas.", pasta, a.ejetar)
+
+
+def abre_flac(arq):
+    """(tags em maiúsculas -> primeiro valor, duração em s) lendo só os metadados do FLAC."""
+    tags, dur = {}, 0.0
+    with open(arq, "rb") as f:
+        if f.read(4) != b"fLaC":
+            raise ValueError("não é FLAC")
+        ultimo = False
+        while not ultimo:
+            cab = f.read(4)
+            if len(cab) < 4:
+                break
+            ultimo, tipo, n = cab[0] & 0x80, cab[0] & 0x7F, int.from_bytes(cab[1:], "big")
+            if tipo not in (0, 4):
+                f.seek(n, 1)
+                continue
+            d = f.read(n)
+            if tipo == 0:  # STREAMINFO: taxa de amostragem e total de amostras
+                taxa = int.from_bytes(d[10:13], "big") >> 4
+                total = int.from_bytes(d[13:18], "big") & 0xFFFFFFFFF
+                dur = total / taxa if taxa else 0.0
+            else:  # VORBIS_COMMENT
+                p = 4 + int.from_bytes(d[:4], "little")
+                qtd = int.from_bytes(d[p:p + 4], "little")
+                p += 4
+                for _ in range(qtd):
+                    t = int.from_bytes(d[p:p + 4], "little")
+                    k, _, v = d[p + 4:p + 4 + t].decode("utf-8", "replace").partition("=")
+                    tags.setdefault(k.upper(), v)
+                    p += 4 + t
+    return tags, dur
+
+
+def numero(texto, padrao=0):
+    m = re.match(r"\d+", texto or "")
+    return int(m[0]) if m else padrao
+
+
+def biblioteca(raiz=None):
+    """Álbuns da pasta de músicas: cada pasta com FLACs é um álbum."""
+    raiz = Path(raiz or pasta_xdg("MUSIC"))
+    saida = []
+    for pasta, _, arquivos in os.walk(raiz):
+        flacs = sorted(a for a in arquivos if a.lower().endswith(".flac") and not a.startswith("."))
+        if not flacs:
+            continue
+        pasta = Path(pasta)
+        faixas, tags0 = [], {}
+        for nome in flacs:
+            try:
+                tags, dur = abre_flac(pasta / nome)
+            except (OSError, ValueError, IndexError):
+                continue
+            tags0 = tags0 or tags
+            faixas.append({
+                "arq": str(pasta / nome), "dur": dur,
+                "n": numero(tags.get("TRACKNUMBER"), numero(nome, len(faixas) + 1)),
+                "disco": numero(tags.get("DISCNUMBER"), 1),
+                "titulo": tags.get("TITLE") or Path(nome).stem,
+                "artista": tags.get("ARTIST", ""),
+            })
+        if not faixas:
+            continue
+        faixas.sort(key=lambda x: (x["disco"], x["n"], x["arq"]))
+        ano = tags0.get("DATE", "")[:4]
+        if not re.fullmatch(r"\d{4}", ano):
+            m = re.search(r"\((\d{4})\)\s*$", pasta.name)
+            ano = m[1] if m else ""
+        capa = next((pasta / c for c in ("cover.jpg", "cover.png", "folder.jpg", "folder.png",
+                                         "front.jpg", "front.png") if (pasta / c).is_file()), None)
+        saida.append({
+            "chave": str(pasta), "pasta": str(pasta),
+            "artista": tags0.get("ALBUMARTIST") or tags0.get("ARTIST") or pasta.parent.name,
+            "album": tags0.get("ALBUM") or re.sub(r"\s*\(\d{4}\)\s*$", "", pasta.name),
+            "ano": ano, "capa": str(capa) if capa else None,
+            "mbid": tags0.get("MUSICBRAINZ_ALBUMID"), "discid": tags0.get("MUSICBRAINZ_DISCID"),
+            "faixas": faixas,
+        })
+    saida.sort(key=lambda a: (a["artista"].casefold(), a["ano"] or "9999", a["album"].casefold()))
+    return saida
+
+
+# ---------- ficha técnica (créditos do MusicBrainz) ----------
+
+PAPEIS = {
+    "composer": "Composição", "lyricist": "Letra", "writer": "Autoria",
+    "librettist": "Libreto", "translator": "Tradução", "arranger": "Arranjo",
+    "instrument arranger": "Arranjo", "vocal arranger": "Arranjo vocal",
+    "orchestrator": "Orquestração", "conductor": "Regência", "chorus master": "Regência do coro",
+    "concertmaster": "Spalla", "performing orchestra": "Orquestra", "vocal": "Voz",
+    "instrument": "Instrumentos", "performer": "Intérprete", "producer": "Produção",
+    "recording": "Gravação", "engineer": "Engenharia de som", "sound": "Técnico de som",
+    "audio": "Áudio", "mix": "Mixagem", "mastering": "Masterização", "editor": "Edição",
+    "programming": "Programação", "remixer": "Remix", "art direction": "Direção de arte",
+    "design": "Projeto gráfico", "graphic design": "Projeto gráfico", "design/illustration":
+    "Projeto gráfico", "illustration": "Ilustração", "photography": "Fotografia",
+    "liner notes": "Texto do encarte", "misc": "Outros",
+}
+INSTRUMENTOS = {
+    "lead vocals": "voz", "background vocals": "vocais de apoio", "choir vocals": "coro",
+    "guitar": "violão", "acoustic guitar": "violão", "classical guitar": "violão",
+    "electric guitar": "guitarra", "seven-string guitar": "violão de 7 cordas",
+    "bass guitar": "baixo", "bass": "baixo", "electric bass guitar": "baixo elétrico",
+    "double bass": "contrabaixo", "drums (drum set)": "bateria", "drums": "bateria",
+    "percussion": "percussão", "piano": "piano", "keyboard": "teclado", "organ": "órgão",
+    "accordion": "sanfona", "flute": "flauta", "saxophone": "saxofone",
+    "alto saxophone": "sax alto", "tenor saxophone": "sax tenor",
+    "soprano saxophone": "sax soprano", "trumpet": "trompete", "trombone": "trombone",
+    "clarinet": "clarinete", "violin": "violino", "viola": "viola", "cello": "violoncelo",
+    "harmonica": "gaita", "mandolin": "bandolim", "cavaquinho": "cavaquinho",
+    "pandeiro": "pandeiro", "synthesizer": "sintetizador", "strings": "cordas",
+    "harp": "harpa", "oboe": "oboé", "bassoon": "fagote", "horn": "trompa", "tuba": "tuba",
+    "vibraphone": "vibrafone", "triangle": "triângulo", "zabumba": "zabumba",
+}
+ORDEM = ["Composição", "Letra", "Autoria", "Libreto", "Tradução", "Arranjo",
+         "Arranjo vocal", "Orquestração", "Regência", "Orquestra", "Regência do coro", "Spalla",
+         "Intérprete", "Voz"]
+FIM = ["Produção", "Produção executiva", "Gravação", "Engenharia de som", "Técnico de som",
+       "Áudio", "Mixagem", "Masterização", "Edição", "Programação", "Remix",
+       "Direção de arte", "Projeto gráfico", "Ilustração", "Fotografia", "Texto do encarte",
+       "Outros"]
+MODIFICADORES = {"additional", "assistant", "associate", "co", "guest", "solo", "executive",
+                 "minor", "medley", "instrumental", "live", "partial", "cover"}
+
+
+def papel(r):
+    tipo, atrib = r["type"], r.get("attributes", [])
+    if tipo == "producer" and "executive" in atrib:
+        return "Produção executiva"
+    if tipo in ("instrument", "vocal"):
+        nomes = [INSTRUMENTOS.get(x, x) for x in atrib if x not in MODIFICADORES]
+        texto = ", ".join(nomes) or PAPEIS[tipo].lower()
+        return texto[:1].upper() + texto[1:]
+    return PAPEIS.get(tipo) or tipo[:1].upper() + tipo[1:]
+
+
+def junta_creditos(rels, cred):
+    """Relações com artistas -> {papel: [nomes]} (sem repetir)."""
+    for r in rels:
+        if r.get("target-type") != "artist" or "artist" not in r:
+            continue
+        nomes = cred.setdefault(papel(r), [])
+        nome = r.get("target-credit") or r["artist"]["name"]
+        if nome not in nomes:
+            nomes.append(nome)
+
+
+def em_ordem(cred):
+    # "autoria" repete quem já aparece como compositor ou letrista
+    ja = cred.get("Composição", []) + cred.get("Letra", [])
+    cred["Autoria"] = [n for n in cred.get("Autoria", []) if n not in ja]
+    def chave(p):
+        if p in ORDEM:
+            return (0, ORDEM.index(p))
+        return (2, FIM.index(p)) if p in FIM else (1, p)  # instrumentos ficam no meio
+    return [[p, ", ".join(cred[p])] for p in sorted(cred, key=chave) if cred[p]]
+
+
+def monta_ficha(rel, discid=None):
+    midias = [m for m in rel.get("media", [])
+              if not discid or any(d["id"] == discid for d in m.get("discs", []))] \
+        or rel.get("media", [])
+    varios = len(midias) > 1
+    faixas = []
+    for m in midias:
+        for t in m.get("tracks", []):
+            cred, rec = {}, t.get("recording", {})
+            junta_creditos(rec.get("relations", []), cred)
+            for r in rec.get("relations", []):
+                if r.get("target-type") == "work":
+                    junta_creditos(r.get("work", {}).get("relations", []), cred)
+            n = f"{m.get('position', 1)}-{t['position']:02d}" if varios else f"{t['position']:02d}"
+            faixas.append({"n": n, "titulo": t.get("title", ""), "cred": cred})
+    # o que se repete em todas as faixas vai para o álbum inteiro
+    geral = {}
+    junta_creditos(rel.get("relations", []), geral)
+    if len(faixas) > 1:
+        for p, nomes in faixas[0]["cred"].items():
+            for nome in list(nomes):
+                if all(nome in f["cred"].get(p, []) for f in faixas):
+                    if nome not in geral.setdefault(p, []):
+                        geral[p].append(nome)
+                    for f in faixas:
+                        f["cred"][p].remove(nome)
+    dados = []
+    selos = list(dict.fromkeys(li["label"]["name"] for li in rel.get("label-info", [])
+                               if li.get("label")))
+    cats = list(dict.fromkeys(li["catalog-number"] for li in rel.get("label-info", [])
+                              if li.get("catalog-number")))
+    if selos or cats:
+        dados.append(["Gravadora", "  ·  ".join(filter(None, [", ".join(selos), ", ".join(cats)]))])
+    lanc = "  ·  ".join(filter(None, [rel.get("date", ""), rel.get("country", "")]))
+    if lanc:
+        dados.append(["Lançamento", lanc])
+    primeira = rel.get("release-group", {}).get("first-release-date", "")
+    if primeira[:4] and primeira[:4] != rel.get("date", "")[:4]:
+        dados.append(["Original", primeira])
+    formatos = list(dict.fromkeys(m.get("format") for m in rel.get("media", []) if m.get("format")))
+    if formatos:
+        dados.append(["Formato", ", ".join(formatos)])
+    if rel.get("barcode"):
+        dados.append(["Cód. de barras", rel["barcode"]])
+    faixas = [{"n": f["n"], "titulo": f["titulo"], "creditos": em_ordem(f["cred"])}
+              for f in faixas if any(f["cred"].values())]
+    geral = em_ordem(geral)
+    return {"mbid": rel.get("id"), "titulo": rel.get("title", ""), "artista": creditos(rel),
+            "dados": dados, "geral": geral, "faixas": faixas,
+            "tem": bool(geral or faixas or selos)}
+
+
+def ficha(mbid=None, discid=None, album=""):
+    """Ficha técnica da edição (pelo id do MusicBrainz ou pelo disc ID), guardada em cache."""
+    chave = mbid or discid
+    if not chave:
+        return {"tem": False}
+    arq = CACHE / "fichas" / f"{nome_seguro(chave)}.json"
+    try:
+        d = json.loads(arq.read_text())
+        if d.get("tem") or time.time() - d.get("quando", 0) < 7 * 86400:
+            return d
+    except (OSError, ValueError):
+        pass
+    if not mbid:
+        eds = consulta_mb(discid)
+        if eds is None:
+            return {"tem": False, "falhou": True}
+        igual = [e for e in eds if e["album"].casefold() == album.casefold()]
+        mbid = (igual or eds or [{"id": None}])[0]["id"]
+        time.sleep(1)  # o MusicBrainz pede no máximo uma consulta por segundo
+    rel = {}
+    if mbid:
+        rel = pede_mb(f"release/{mbid}?inc=artist-credits+labels+recordings+release-groups"
+                      "+artist-rels+recording-rels+recording-level-rels+work-rels"
+                      "+work-level-rels&fmt=json")
+        if rel is None:
+            return {"tem": False, "falhou": True}
+    d = monta_ficha(rel, discid) if rel else {"tem": False}
+    d["quando"] = time.time()
+    arq.parent.mkdir(parents=True, exist_ok=True)
+    arq.write_text(json.dumps(d, ensure_ascii=False))
+    return d
+
+
+def cmd_ficha(a):
+    if not (a.mbid or a.discid):
+        raise Erro("informe --mbid ou --discid.")
+    d = ficha(a.mbid, a.discid, a.album or "")
+    if JSON:
+        evento("ficha", **d)
+        return
+    if not d.get("tem"):
+        raise Erro("o MusicBrainz não tem ficha técnica para este disco.")
+    print(f"{d['artista']} - {d['titulo']}")
+    for p, v in d["dados"]:
+        print(f"  {p:<18}{v}")
+    if d["geral"]:
+        print("\nEm todas as faixas")
+        for p, v in d["geral"]:
+            print(f"  {p:<18}{v}")
+    for f in d["faixas"]:
+        print(f"\n{f['n']} {f['titulo']}")
+        for p, v in f["creditos"]:
+            print(f"  {p:<18}{v}")
+
+
+# ---------- motor: o tocador da interface ----------
+
+def _sextante(bits):
+    """Caractere com os sextos de célula marcados (bit 0 = alto à esquerda ... bit 5 = baixo à direita)."""
+    if bits == 21:
+        return "▌"
+    if bits == 42:
+        return "▐"
+    return chr(0x1FB00 + bits - 1 - (bits > 21) - (bits > 42))
+
+
+def _duas_cores(px):
+    """Divide os pixels de uma célula em dois grupos de cor (corte pela luminância com menor erro)."""
+    lum = sorted(range(len(px)), key=lambda k: px[k][0] * 299 + px[k][1] * 587 + px[k][2] * 114)
+    melhor = None
+    for corte in range(1, len(px)):
+        grupos = (lum[:corte], lum[corte:])
+        medias = [tuple(sum(px[k][i] for k in g) / len(g) for i in range(3)) for g in grupos]
+        erro = sum((px[k][i] - medias[n][i]) ** 2 for n, g in enumerate(grupos) for k in g for i in range(3))
+        if melhor is None or erro < melhor[0]:
+            melhor = (erro, grupos, medias)
+    return melhor
+
+
+def desenha_capa(arq, larg, alt, modo="sextantes"):
+    """Capa em caracteres de bloco: [[caractere, frente, fundo], ...] por linha.
+    Sextantes: cada célula vira 2x3 sub-pixels com as duas cores que melhor a representam."""
+    from PIL import Image
+    img = Image.open(arq).convert("RGB")
+    # sem recorte: a interface já reserva uma caixa na proporção da imagem (CD, vinil, DVD)
+    sx, sy = (2, 3) if modo == "sextantes" else (1, 2)
+    img = img.resize((larg * sx, alt * sy), Image.LANCZOS)
+    px = img.load()
+    hexa = lambda c: "%02x%02x%02x" % tuple(round(v) for v in c)
+    linhas = []
+    for cy in range(alt):
+        linha = []
+        for cx in range(larg):
+            cel = [px[cx * sx + k % sx, cy * sy + k // sx] for k in range(sx * sy)]
+            erro, (frente, fundo), (cf, cb) = _duas_cores(cel)
+            if erro < 60 * len(cel):  # célula praticamente lisa
+                media = tuple(sum(p[i] for p in cel) / len(cel) for i in range(3))
+                linha.append([" ", hexa(media), hexa(media)])
+                continue
+            bits = sum(1 << k for k in frente)
+            car = _sextante(bits) if sx == 2 else ("▀" if bits == 1 else "▄")
+            linha.append([car, hexa(cf), hexa(cb)])
+        linhas.append(linha)
+    return linhas
+
+
+def cmd_motor(a):
+    """Toca áudio e decodifica capas para a interface. Lê um comando JSON por linha no stdin:
+    toca {uri, prox, n}, prox {uri}, pausa, busca {seg}, para, capa {id, arq, larg, alt}.
+    Escreve eventos: pos, trocou (passou sozinho para a próxima), fim, erro, capa."""
+    import ctypes
+    import threading
+    signal.signal(signal.SIGTERM, signal.SIG_DFL)  # no laço do GLib a interrupção seria engolida
+    try:  # morre junto com a interface, mesmo que ela seja encerrada à força
+        ctypes.CDLL(None).prctl(1, signal.SIGTERM)  # PR_SET_PDEATHSIG
+    except (OSError, AttributeError):
+        pass
+    Gst = inicia_gst()
+    from gi.repository import GLib
+    pb = Gst.ElementFactory.make("playbin", None)
+    if pb is None:
+        raise Erro("o GStreamer não tem o playbin (gstreamer1.0-plugins-base).")
+    pb.set_property("video-sink", Gst.ElementFactory.make("fakesink", None))  # capa embutida
+    if os.environ.get("DISCO_SAIDA") == "nula":  # testes: toca sem som
+        nula = Gst.ElementFactory.make("fakesink", None)
+        nula.set_property("sync", True)
+        pb.set_property("audio-sink", nula)
+    trava = threading.Lock()
+    estado = {"prox": None, "trocando": False, "buf": b"", "n": None}
+    laco = GLib.MainLoop()
+
+    def prepara_fonte(_, fonte):
+        if fonte.find_property("device") is not None:  # cdda://
+            fonte.set_property("device", DEV)
+
+    def quase_acabando(_):  # roda na thread do GStreamer: emenda a próxima sem silêncio
+        with trava:
+            if estado["prox"]:
+                pb.set_property("uri", estado["prox"])
+                estado["prox"], estado["trocando"] = None, True
+
+    def posicao():
+        _, atual, _ = pb.get_state(0)
+        if atual in (Gst.State.PLAYING, Gst.State.PAUSED):
+            ok, ns = pb.query_position(Gst.Format.TIME)
+            okd, nd = pb.query_duration(Gst.Format.TIME)
+            evento("pos", seg=ns / Gst.SECOND if ok else 0, dur=nd / Gst.SECOND if okd else 0,
+                   tocando=atual == Gst.State.PLAYING)
+        return True
+
+    def mensagem(_, m):
+        if m.type == Gst.MessageType.STREAM_START:
+            with trava:
+                trocou, estado["trocando"] = estado["trocando"], False
+            if trocou:
+                evento("trocou", n=estado["n"])
+        elif m.type == Gst.MessageType.EOS:
+            pb.set_state(Gst.State.NULL)
+            evento("fim", n=estado["n"])
+        elif m.type == Gst.MessageType.ERROR:
+            pb.set_state(Gst.State.NULL)
+            evento("erro", n=estado["n"], texto=m.parse_error()[0].message)
+
+    def capa(c):
+        try:
+            celulas = desenha_capa(c["arq"], c["larg"], c["alt"], c.get("modo", "sextantes"))
+        except (OSError, ValueError, ImportError, KeyError):
+            celulas = None
+        evento("capa", id=c.get("id"), celulas=celulas)
+
+    def comando(c):
+        acao = c.get("c")
+        if acao == "toca":
+            pb.set_state(Gst.State.NULL)
+            with trava:
+                estado["prox"], estado["trocando"] = c.get("prox"), False
+            estado["n"] = c.get("n")  # a interface ignora eventos de uma faixa antiga
+            pb.set_property("uri", c["uri"])
+            pb.set_state(Gst.State.PLAYING)
+        elif acao == "prox":
+            with trava:
+                estado["prox"] = c.get("uri")
+        elif acao == "pausa":
+            _, atual, pendente = pb.get_state(0)
+            if Gst.State.PLAYING in (atual, pendente):
+                pb.set_state(Gst.State.PAUSED)
+            elif atual == Gst.State.PAUSED:
+                pb.set_state(Gst.State.PLAYING)
+            GLib.timeout_add(100, lambda: posicao() and False)
+        elif acao == "busca":
+            pb.seek_simple(Gst.Format.TIME, Gst.SeekFlags.FLUSH | Gst.SeekFlags.KEY_UNIT,
+                           int(max(c["seg"], 0) * Gst.SECOND))
+        elif acao == "para":
+            pb.set_state(Gst.State.NULL)
+            with trava:
+                estado["prox"], estado["trocando"] = None, False
+        elif acao == "capa":
+            capa(c)
+
+    def entrada(_, cond):
+        bloco = os.read(0, 65536) if cond & GLib.IO_IN else b""
+        if not bloco:  # a interface fechou
+            laco.quit()
+            return False
+        estado["buf"] += bloco
+        *linhas, estado["buf"] = estado["buf"].split(b"\n")
+        for linha in linhas:
+            try:
+                comando(json.loads(linha))
+            except (ValueError, KeyError, TypeError) as e:
+                evento("erro", texto=f"comando inválido: {e}")
+        return True
+
+    pb.connect("source-setup", prepara_fonte)
+    pb.connect("about-to-finish", quase_acabando)
+    bus = pb.get_bus()
+    bus.add_signal_watch()
+    bus.connect("message", mensagem)
+    GLib.timeout_add(500, posicao)
+    GLib.io_add_watch(GLib.IOChannel.unix_new(0), GLib.PRIORITY_DEFAULT,
+                      GLib.IO_IN | GLib.IO_HUP | GLib.IO_ERR, entrada)
+    try:
+        laco.run()
+    finally:
+        pb.set_state(Gst.State.NULL)
+
+
+def termina(texto, caminho, ejetar=False):
+    if ejetar:
+        subprocess.run(["eject", DEV])
+    if JSON:
+        evento("fim", texto=texto, caminho=str(caminho))
+    else:
+        print(f"Pronto: {texto}\n{caminho}")
+
+
+# ---------- extrair DVD ----------
+
+def tamanho_disco():
+    return int(Path(f"/sys/block/{Path(DEV).resolve().name}/size").read_text()) * 512
+
+
+def copia(origem, destino, total, resgate=False):
+    """Copia origem -> destino e só aceita se o tamanho bater."""
+    prog = Progresso(total)
+    prog.item = destino.name.removesuffix(".part")
+    if resgate:
+        copia_resgate(origem, destino, total, prog)
+    else:
+        feito = 0
+        try:
+            with open(origem, "rb", buffering=0) as e, open(destino, "wb") as s:
+                while feito < total:
+                    b = e.read(min(1 << 20, total - feito))
+                    if not b:
+                        break
+                    s.write(b)
+                    feito += len(b)
+                    prog.mostra(feito)
+                s.flush()
+                os.fsync(s.fileno())
+        except OSError as e:
+            destino.unlink(missing_ok=True)
+            raise Erro(f"a leitura falhou em {feito/1e9:.2f} GB ({e.strerror}). "
+                       "Se o disco estiver riscado, use o modo de resgate (dvdiso -r).")
+        except KeyboardInterrupt:
+            destino.unlink(missing_ok=True)
+            raise
+    if destino.stat().st_size != total:
+        tam = destino.stat().st_size
+        destino.unlink(missing_ok=True)
+        raise Erro(f"a cópia tem {tam} bytes, esperava {total}.")
+    prog.fim()
+
+
+def copia_resgate(origem, destino, total, prog):
+    if not shutil.which("ddrescue"):
+        raise Erro("falta o ddrescue: sudo apt install gddrescue")
+    mapa = Path(str(destino) + ".map")  # permite retomar depois
+    p = subprocess.Popen(["ddrescue", "-q", "-b", "2048", "-r", "3", "-s", str(total),
+                          str(origem), str(destino), str(mapa)])
+    try:
+        while p.poll() is None:
+            time.sleep(0.5)
+            prog.mostra(destino.stat().st_size if destino.exists() else 0)
+    finally:
+        encerra(p)
+    if p.returncode:
+        raise Erro("o ddrescue parou. Rode de novo no modo de resgate para retomar.")
+    ruins = re.findall(r"^0x[0-9A-Fa-f]+ +0x[0-9A-Fa-f]+ +([^+\s])", mapa.read_text(), re.M)
+    if ruins:
+        avisa(f"Atenção: restaram {len(ruins)} trechos ilegíveis (veja {mapa}).")
+    else:
+        mapa.unlink()
+
+
+def encerra(p):
+    if p.poll() is None:
+        p.terminate()
+        try:
+            p.wait(10)
+        except subprocess.TimeoutExpired:
+            p.kill()
+
+
+def cmd_iso(a):
+    info = exige_disco()
+    if info.get("ID_FS_TYPE") not in ("udf", "iso9660"):
+        raise Erro("o disco não tem sistema de arquivos UDF/ISO. Para CD de áudio use cdrip.")
+    total = tamanho_disco()
+    pasta = Path(a.pasta or pasta_xdg("VIDEOS"))
+    pasta.mkdir(parents=True, exist_ok=True)
+    destino = pasta / (nome_seguro(a.nome or info.get("ID_FS_LABEL", "disco")) + ".iso")
+    if destino.exists():
+        raise Erro(f"{destino} já existe. Escolha outro nome.")
+    parcial = destino.with_name(destino.name + ".part")
+    exige_espaco(pasta, total - (parcial.stat().st_size if parcial.exists() else 0))
+    avisa(f"{total/1e9:.2f} GB -> {destino}")
+    copia(DEV, parcial, total, a.resgate)
+    parcial.rename(destino)
+    termina("ISO criada, tamanho conferido.", destino, a.ejetar)
+
+
+def tem_makemkv():
+    if not shutil.which("flatpak"):  # sem flatpak não há MakeMKV; o subprocess quebraria
+        return False
+    return subprocess.run(["flatpak", "info", MAKEMKV], capture_output=True).returncode == 0
+
+
+def makemkv(args, pastas, ao_ler):
+    """Roda o makemkvcon em modo robô e entrega cada linha como (chave, campos)."""
+    cmd = ["flatpak", "run", "--die-with-parent", "--command=makemkvcon"]
+    cmd += [f"--filesystem={x}" for x in pastas]
+    p = subprocess.Popen(cmd + [MAKEMKV, "-r", "--progress=-same"] + args, text=True,
+                         errors="replace", stdin=subprocess.DEVNULL,
+                         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    try:
+        for linha in p.stdout:
+            chave, _, resto = linha.strip().partition(":")
+            if resto:
+                ao_ler(chave, next(csv.reader([resto], escapechar="\\")))
+        return p.wait()
+    finally:
+        encerra(p)
+
+
+def le_titulos(origem, pastas, minutos):
+    tits, erros = {}, []
+
+    def ao_ler(chave, c):
+        if chave == "TINFO":
+            t = tits.setdefault(int(c[0]), {"audio": [], "legendas": []})
+            nome = {"8": "capitulos", "9": "duracao", "11": "bytes", "27": "arquivo"}.get(c[1])
+            if nome:
+                t[nome] = c[3]
+        elif chave == "SINFO":
+            fluxos.setdefault((int(c[0]), int(c[1])), {})[c[2]] = c[4]
+        elif chave == "MSG" and c[0] not in ("1005", "3007", "3025", "3028", "5011", "5074"):
+            erros.append(c[3])
+    fluxos = {}
+    makemkv([f"--minlength={minutos * 60}", "info", origem], pastas, ao_ler)
+    if not tits:
+        raise Erro("o MakeMKV não achou títulos. " + " ".join(erros[-2:]))
+    for (t, _), f in sorted(fluxos.items()):
+        lista = {"Audio": "audio", "Subtitles": "legendas"}.get(f.get("1"))
+        if lista and t in tits:
+            tits[t][lista].append(f.get("4") or f.get("3") or "?")
+    for t in tits.values():
+        t["bytes"] = int(t.get("bytes", 0))
+        h, m, s = (int(x) for x in t.get("duracao", "0:00:00").split(":"))
+        t["seg"] = h * 3600 + m * 60 + s
+    return dict(sorted(tits.items()))
+
+
+def fonte_dvd(a):
+    """(origem para o MakeMKV, pastas liberadas, caminho, nome)"""
+    if a.iso:
+        f = Path(a.iso).resolve()
+        if not f.is_file():
+            raise Erro(f"não achei {f}")
+        return f"iso:{f}", [f"{f}:ro"], f, nome_seguro(f.stem)
+    info = exige_disco()
+    exige_dvd(info)
+    return f"dev:{DEV}", [], Path(DEV), nome_seguro(info.get("ID_FS_LABEL", "dvd"))
+
+
+def exige_makemkv():
+    if not tem_makemkv():
+        raise Erro(f"falta o MakeMKV: flatpak install --user flathub {MAKEMKV}")
+
+
+def cmd_titulos(a):
+    exige_makemkv()
+    origem, pastas, _, nome = fonte_dvd(a)
+    tits = le_titulos(origem, pastas, a.minutos)
+    if JSON:
+        evento("titulos", nome=nome, titulos=tits)
+        return
+    for n, t in tits.items():
+        print(f"  {n}) {t['duracao']}  {t['bytes']/1e9:.2f} GB  áudio: {', '.join(t['audio'])}"
+              f"  legendas: {', '.join(t['legendas']) or 'nenhuma'}")
+
+
+def cmd_mkv(a):
+    if a.menor:
+        if not shutil.which("HandBrakeCLI"):
+            raise Erro("falta o HandBrake: sudo apt install handbrake-cli")
+    else:
+        exige_makemkv()
+    origem, pastas, fonte, nome = fonte_dvd(a)
+    base = Path(a.pasta or pasta_xdg("VIDEOS")).resolve()
+    base.mkdir(parents=True, exist_ok=True)
+    if a.menor:
+        mkv_menor(fonte, base / f"{nome}.mkv")
+    else:
+        mkv_sem_perda(a, origem, pastas, base / nome)
+
+
+def mkv_sem_perda(a, origem, pastas, dest):
+    avisa("Lendo os títulos...")
+    tits = le_titulos(origem, pastas, a.minutos)
+    if a.titulos:
+        tits = {n: tits[n] for n in numeros(a.titulos, tits, "título")}
+    elif a.principal:
+        n = max(tits, key=lambda k: tits[k]["seg"])
+        tits = {n: tits[n]}
+    total = sum(t["bytes"] for t in tits.values())
+    criada = not dest.exists()
+    dest.mkdir(exist_ok=True)
+    feitos, feito, prog = [], 0, Progresso(total)
+    tmp = dest / ".parcial"
+    try:
+        exige_espaco(dest, total)
+        for n, t in tits.items():
+            nome = t.get("arquivo") or f"t{n:02d}.mkv"
+            prog.item = f"{nome} ({t['duracao']})"
+            if (dest / nome).exists():
+                avisa(f"  {nome}: já existe, pulei")
+                feito += t["bytes"]
+                continue
+            shutil.rmtree(tmp, ignore_errors=True)
+            tmp.mkdir()
+            estado = {"gravando": False, "erros": []}
+
+            def ao_ler(chave, c):
+                if chave == "PRGT":
+                    estado["gravando"] = c[0] not in ("5018", "3100")
+                elif chave == "PRGV" and estado["gravando"]:
+                    f = int(c[1]) / int(c[2])
+                    prog.mostra(feito + f * t["bytes"], f)
+                elif chave == "MSG" and c[0] in ("5003", "5010", "5004", "5055", "5021", "5052"):
+                    estado["erros"].append(c[3])
+            prog.mostra(feito, 0.0, forca=True)
+            makemkv([f"--minlength={a.minutos * 60}", "mkv", origem, str(n), str(tmp)],
+                    pastas + [str(dest)], ao_ler)
+            saidas = list(tmp.glob("*.mkv"))
+            # o MKV costuma ter ~98% do título; bem menos que isso é cópia incompleta
+            if len(saidas) != 1 or saidas[0].stat().st_size < 0.8 * t["bytes"]:
+                raise Erro(f"o título {n} não saiu inteiro. " + " ".join(estado["erros"]))
+            saidas[0].chmod(0o644)
+            saidas[0].rename(dest / nome)
+            feitos.append(nome)
+            feito += t["bytes"]
+            avisa(f"  {nome}: ok, {(dest / nome).stat().st_size/1e9:.2f} GB")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+        if criada and not any(dest.iterdir()):
+            dest.rmdir()
+    prog.fim()
+    termina(f"{len(feitos)} título(s) convertido(s).", dest)
+
+
+def mkv_menor(fonte, saida):
+    if saida.exists():
+        raise Erro(f"{saida} já existe.")
+    parcial = saida.with_name(saida.stem + ".parcial.mkv")
+    prog = Progresso(100)
+    prog.item = saida.name
+    # taxa 30 de pico: serve para PAL (25) e NTSC (29,97)
+    p = subprocess.Popen(["HandBrakeCLI", "-i", str(fonte), "-o", str(parcial), "--main-feature",
+                          "--preset", "H.265 MKV 576p25", "--rate", "30", "--pfr",
+                          "--all-audio", "--all-subtitles", "--markers"],
+                         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                         stderr=subprocess.DEVNULL)
+    resto = b""
+    try:
+        while bloco := p.stdout.read1(4096):
+            partes = re.split(rb"[\r\n]", resto + bloco)
+            resto = partes.pop()
+            for x in partes:
+                m = re.search(rb"task (\d+) of (\d+), +([\d.]+) %", x)
+                if m:
+                    prog.mostra(((int(m[1]) - 1) * 100 + float(m[3])) / int(m[2]))
+        if p.wait() or not parcial.exists():
+            raise Erro("o HandBrake falhou.")
+        parcial.rename(saida)
+    finally:
+        encerra(p)
+        parcial.unlink(missing_ok=True)
+    prog.fim()
+    termina("filme convertido em H.265.", saida)
+
+
+def cmd_deps(a):
+    como_makemkv = f"flatpak install --user flathub {MAKEMKV}"
+    if not shutil.which("flatpak"):
+        como_makemkv = f"sudo apt install flatpak; depois {como_makemkv}"
+    itens = [
+        ("VLC", bool(shutil.which("vlc")), "tocar CDs e DVDs", "sudo apt install vlc"),
+        ("MakeMKV", tem_makemkv(), "MKV sem perda", como_makemkv),
+        ("HandBrake", bool(shutil.which("HandBrakeCLI")), "MKV menor", "sudo apt install handbrake-cli"),
+        ("ddrescue", bool(shutil.which("ddrescue")), "ISO de disco riscado", "sudo apt install gddrescue"),
+    ]
+    if JSON:
+        evento("deps", itens=[dict(zip(("nome", "ok", "para", "como"), i)) for i in itens])
+        return
+    for nome, ok, para, como in itens:
+        print(f"  {'ok   ' if ok else 'falta'} {nome}: {para}" + ("" if ok else f"  ->  {como}"))
+
+
+def cmd_janela(a):
+    """Abre a janela (sem terminal à vista), com as capas em imagem de verdade."""
+    pasta = Path(__file__).resolve().parent
+    os.execv(sys.executable, [sys.executable, str(pasta / "janela.py"), str(pasta / "disco"), "tui"])
+
+
+def tem_janela():
+    if not (os.environ.get("WAYLAND_DISPLAY") or os.environ.get("DISPLAY")):
+        return False
+    try:
+        import gi
+        gi.require_version("Gtk", "3.0")
+        gi.require_version("Vte", "2.91")
+        return True
+    except (ImportError, ValueError):
+        return False
+
+
+def cmd_tui(a):
+    pasta = Path(__file__).resolve().parent
+    py = pasta / ".venv/bin/python"
+    if not py.exists():
+        # instalado pelo pacote: o python do sistema já traz o textual (apt)
+        try:
+            import textual  # noqa: F401
+        except ImportError:
+            raise Erro("a interface não está instalada. Rode: sudo apt install python3-textual\n"
+                       "ou, em desenvolvimento, em ~/Projetos/discos rode:\n"
+                       "  uv venv --python /usr/bin/python3 .venv && uv pip install --python .venv/bin/python textual")
+        py = Path(sys.executable)
+    os.execv(str(py), [str(py), str(pasta / "tui.py")])
+
+
+# ---------- linha de comando ----------
+
+def main():
+    p = argparse.ArgumentParser(prog="disco", description="Toca e extrai CDs e DVDs.")
+    s = p.add_subparsers(dest="cmd")
+
+    def novo(nome, func, ajuda):
+        x = s.add_parser(nome, help=ajuda, description=ajuda)
+        x.set_defaults(func=func)
+        return x
+    novo("tui", cmd_tui, "abre a interface no terminal (o mesmo que disco, sem argumentos)")
+    novo("janela", cmd_janela, "abre a interface numa janela, com as capas em imagem (o mesmo que rokuon)")
+    novo("info", cmd_info, "mostra o que há no drive (discoinfo)")
+    novo("deps", cmd_deps, "mostra os programas instalados e os que faltam")
+    x = novo("tocar-cd", cmd_tocar_cd, "toca o CD no terminal (cdplay)")
+    x.add_argument("faixa", nargs="?", type=int)
+    novo("faixas", cmd_faixas, "lista as faixas do CD")
+    x = novo("rip-cd", cmd_rip_cd, "extrai o CD em FLAC com tags e capa (cdrip)")
+    x.add_argument("-f", "--faixas", help="só algumas, ex.: 1,3,5-7")
+    x.add_argument("--edicao", type=int, help="nº da edição no MusicBrainz")
+    x.add_argument("--artista")
+    x.add_argument("--album")
+    x.add_argument("-p", "--pasta", help="padrão: pasta de músicas")
+    x.add_argument("-e", "--ejetar", action="store_true", help="ejeta no fim")
+    x = novo("ficha", cmd_ficha, "mostra a ficha técnica de uma edição (MusicBrainz)")
+    x.add_argument("--mbid", help="id da edição no MusicBrainz")
+    x.add_argument("--discid", help="disc ID, quando não se sabe a edição")
+    x.add_argument("--album", help="título, para escolher entre edições do mesmo disc ID")
+    novo("motor", cmd_motor, "tocador usado pela interface (comandos JSON no stdin)")
+    x = novo("tocar-dvd", cmd_tocar_dvd, "abre o DVD, uma ISO ou um vídeo no VLC (dvdplay)")
+    x.add_argument("arquivo", nargs="?")
+    x = novo("iso", cmd_iso, "copia o disco para uma ISO (dvdiso)")
+    x.add_argument("nome", nargs="?", help="padrão: rótulo do disco")
+    x.add_argument("-r", "--resgate", action="store_true", help="disco riscado: usa ddrescue")
+    x.add_argument("-p", "--pasta", help="padrão: pasta de vídeos")
+    x.add_argument("-e", "--ejetar", action="store_true", help="ejeta no fim")
+    x = novo("titulos", cmd_titulos, "lista os títulos do DVD ou de uma ISO")
+    x.add_argument("iso", nargs="?", help="padrão: o disco no drive")
+    x.add_argument("-m", "--minutos", type=int, default=10, help="ignora títulos mais curtos (padrão 10)")
+    x = novo("mkv", cmd_mkv, "converte o DVD ou uma ISO em MKV (dvdmkv)")
+    x.add_argument("iso", nargs="?", help="padrão: o disco no drive")
+    x.add_argument("--menor", action="store_true", help="recomprime em H.265 com o HandBrake")
+    x.add_argument("--principal", action="store_true", help="só o título mais longo")
+    x.add_argument("-t", "--titulos", help="só alguns, ex.: 0,2 (veja disco titulos)")
+    x.add_argument("-m", "--minutos", type=int, default=10, help="ignora títulos mais curtos (padrão 10)")
+    x.add_argument("-p", "--pasta", help="padrão: pasta de vídeos")
+    a = p.parse_args()
+    signal.signal(signal.SIGTERM, signal.default_int_handler)  # cancelar limpa os parciais
+    try:
+        padrao = cmd_janela if Path(sys.argv[0]).name == "rokuon" and tem_janela() else cmd_tui
+        getattr(a, "func", padrao)(a)
+    except Erro as e:
+        if JSON:
+            evento("erro", texto=str(e))
+            sys.exit(1)
+        limpa_linha()
+        sys.exit(f"Erro: {e}")
+    except KeyboardInterrupt:
+        if JSON:
+            evento("cancelado")
+            sys.exit(130)
+        sys.exit("\nInterrompido.")
+
+
+if __name__ == "__main__":
+    main()

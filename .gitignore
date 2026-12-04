@@ -1,0 +1,8 @@
+.venv/
+__pycache__/
+*.pyc
+*.deb
+# saída do empacotamento (debian/rules)
+debian/rokuon/
+debian/files
+debian/*.substvars

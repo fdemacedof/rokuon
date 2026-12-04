@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=録音 ROKUON
+X-GNOME-FullName=録音 ROKUON
+GenericName=Toca e copia CDs e DVDs
+Comment=Toca, extrai e copia CDs e DVDs
+Exec=rokuon
+Icon=rokuon
+Terminal=false
+StartupWMClass=rokuon
+Categories=AudioVideo;Player;
+Keywords=cd;dvd;disco;iso;flac;mkv;música;album;playlist;
+StartupNotify=false

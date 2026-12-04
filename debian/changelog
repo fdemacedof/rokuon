@@ -1,0 +1,70 @@
+rokuon (0.7) UNRELEASED; urgency=medium
+
+  * O + das faixas abre um menu flutuante ao lado, sem cobrir a janela:
+    playlists, "Nova playlist" com o nome digitado ali mesmo; Esc ou clique
+    fora fecha.
+  * Diálogos deixam o app à vista, escurecido, em vez de cobrir a tela.
+
+ -- felipe_ferreira <8518620+fdemacedof@users.noreply.github.com>  Thu, 03 Dec 2026 19:25:00 -0300
+
+rokuon (0.6) UNRELEASED; urgency=medium
+
+  * Corrige escolher capa na janela: o diálogo de arquivo era descartado
+    antes de abrir.
+  * Nome 録音 ROKUON e ícone novo (disco com 録音) no Ubuntu; a janela agora
+    se identifica como rokuon e o GNOME a liga ao atalho.
+  * Playlists no menu lateral (Biblioteca), com "+ Nova playlist".
+  * Cada faixa tem um + ao lado: abre as playlists e a opção de criar uma.
+  * O tocador termina junto com a interface, mesmo se ela for morta.
+
+ -- felipe_ferreira <8518620+fdemacedof@users.noreply.github.com>  Thu, 03 Dec 2026 19:15:00 -0300
+
+rokuon (0.5) UNRELEASED; urgency=medium
+
+  * CD que já está na biblioteca usa a capa do álbum extraído, sem buscar
+    no Cover Art Archive; capa escolhida para ele vai para a pasta do álbum.
+  * Título 録音 ROKUON na janela, na aba do terminal e no cabeçalho.
+  * Configurações → Cores: paletas prontas (fundo, bordas, texto e
+    destaque) e ajustes avulsos de bordas, fundo e cor do texto.
+
+ -- felipe_ferreira <8518620+fdemacedof@users.noreply.github.com>  Thu, 03 Dec 2026 18:55:00 -0300
+
+rokuon (0.4) UNRELEASED; urgency=medium
+
+  * rokuon abre numa janela própria (GTK + VTE embutido, sem terminal à
+    vista), com as capas em imagem de verdade por cima da interface.
+  * Capas na proporção da imagem: quadradas (CD, vinil) ou em pé (DVD);
+    sem recorte. O Cover Art Archive é baixado em 1200 px.
+  * Escolher a capa quando não houver (clique na caixa vazia, ou C para
+    trocar); vale também para o CD no drive e para DVDs. A capa escolhida
+    para um CD é usada quando ele for extraído.
+
+ -- felipe_ferreira <8518620+fdemacedof@users.noreply.github.com>  Thu, 03 Dec 2026 18:45:00 -0300
+
+rokuon (0.3) UNRELEASED; urgency=medium
+
+  * Menu lateral em grupos: Reproduzir, Biblioteca, Ferramentas e
+    Configurações. Com um CD ou DVD no drive, abre direto em Reproduzir.
+  * Capa desenhada com sextantes (2x3 pontos por caractere), na proporção
+    da fonte e maior em telas largas; c ou clique abre a imagem inteira.
+  * Configurações → Cores: paletas sólidas para as bordas e o fundo.
+  * As capas são decodificadas com o PIL (python3-pil) em vez do GdkPixbuf.
+
+ -- felipe_ferreira <8518620+fdemacedof@users.noreply.github.com>  Thu, 03 Dec 2026 18:20:00 -0300
+
+rokuon (0.2) UNRELEASED; urgency=medium
+
+  * Tocador embutido (GStreamer), sem pausa entre faixas, para álbuns da
+    pasta de músicas e para o CD no drive.
+  * Capa, ano e ficha técnica do MusicBrainz em cada álbum.
+  * Playlists em .m3u8; modo aleatório só nelas. Álbuns tocam na ordem.
+  * rip-cd grava MUSICBRAINZ_ALBUMID e guarda a ficha técnica.
+  * Corrige a interface no Textual 2: eventos com uma janela aberta por cima.
+
+ -- felipe_ferreira <8518620+fdemacedof@users.noreply.github.com>  Thu, 03 Dec 2026 17:50:00 -0300
+
+rokuon (0.1) UNRELEASED; urgency=medium
+
+  * Versão inicial empacotada: script disco e interface tui.py.
+
+ -- felipe_ferreira <8518620+fdemacedof@users.noreply.github.com>  Thu, 03 Dec 2026 16:10:43 -0300

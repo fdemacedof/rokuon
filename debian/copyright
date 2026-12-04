@@ -1,0 +1,29 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: rokuon
+Upstream-Contact: felipe_ferreira <8518620+fdemacedof@users.noreply.github.com>
+
+Files: *
+Copyright: 2026 felipe_ferreira
+License: GPL-3.0+
+
+Files: debian/rokuon.svg
+Copyright: 2026 felipe_ferreira
+ Os kanji 録音 do ícone são contornos da fonte Noto Sans CJK JP Bold,
+ Copyright 2014-2021 Adobe (http://www.adobe.com/), com nome reservado "Source".
+License: OFL-1.1
+ Os contornos dos glifos estão sob a SIL Open Font License, versão 1.1:
+ https://openfontlicense.org
+
+License: GPL-3.0+
+ This program is free software: you can redistribute it and/or modify
+ it under the terms of the GNU General Public License as published by
+ the Free Software Foundation, either version 3 of the License, or
+ (at your option) any later version.
+ .
+ This program is distributed in the hope that it will be useful,
+ but WITHOUT ANY WARRANTY; without even the implied warranty of
+ MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ GNU General Public License for more details.
+ .
+ On Debian systems, the complete text of the GNU General Public
+ License version 3 can be found in "/usr/share/common-licenses/GPL-3".

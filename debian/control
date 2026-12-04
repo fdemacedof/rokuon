@@ -1,0 +1,26 @@
+Source: rokuon
+Section: sound
+Priority: optional
+Maintainer: felipe_ferreira <8518620+fdemacedof@users.noreply.github.com>
+Standards-Version: 4.7.0
+Rules-Requires-Root: no
+
+Package: rokuon
+Architecture: all
+Depends: python3, python3-gi, gir1.2-gstreamer-1.0, gstreamer1.0-plugins-base,
+ gstreamer1.0-plugins-good, python3-pil, python3-textual, python3-rich, eject,
+ xdg-user-dirs, udev, vlc, gir1.2-gtk-3.0, gir1.2-vte-2.91, gir1.2-gdkpixbuf-2.0,
+ python3-gi-cairo
+Recommends: libnotify-bin, xdg-utils
+Suggests: handbrake-cli, gddrescue, flatpak, zenity
+Description: toca, extrai e copia CDs e DVDs
+ ROKUON lê CDs e DVDs e faz quatro coisas:
+  - toca CDs e os álbuns extraídos, com capa, ano, ficha técnica do
+    MusicBrainz e playlists (só elas têm modo aleatório); DVDs abrem no VLC;
+  - extrai CDs para FLAC, com tags e capa do MusicBrainz;
+  - cria ISO de DVD ou de disco de dados;
+  - converte DVD para MKV, sem perda ou em H.265.
+ Abre numa janela própria (rokuon), com as capas em imagem; também roda
+ direto no terminal (disco) e tem linha de comando.
+ O MakeMKV não está nos repositórios: instale-o pelo Flatpak
+ (com.makemkv.MakeMKV) se quiser MKV sem perda.

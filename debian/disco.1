@@ -1,0 +1,111 @@
+.TH DISCO 1 "dezembro de 2026" "rokuon 0.7" "Comandos do usuário"
+.SH NOME
+disco, rokuon \- toca, extrai e copia CDs e DVDs pelo terminal
+.SH SINOPSE
+.B disco
+[\fIcomando\fR [\fIopções\fR]]
+.SH DESCRIÇÃO
+Sem argumentos, \fBrokuon\fR abre a interface numa janela própria, com as capas
+em imagem de verdade (na proporção do disco: quadradas para CD e vinil, em pé para
+DVD). \fBdisco\fR sem argumentos abre a mesma interface no terminal, com as capas
+desenhadas em blocos. Com um comando, roda a tarefa direto no terminal.
+.PP
+Quando um álbum, CD ou DVD não tem capa, clique na caixa vazia (ou aperte C) para
+escolher uma imagem JPEG ou PNG. A de um álbum extraído vai para a pasta dele; a de
+um CD ou DVD fica em ~/.cache/rokuon/capas e é usada quando o CD for extraído.
+.PP
+O menu da interface tem quatro grupos: Reproduzir (o disco no drive e as ISOs;
+com um CD ou DVD no drive o programa já abre aqui), Biblioteca (álbuns e
+playlists), Ferramentas (extrair, copiar, converter) e Configurações (cores).
+.PP
+Na interface, a página Álbuns mostra os FLACs da pasta de músicas e o CD que
+estiver no drive, com capa, ano e, quando o MusicBrainz tiver, a ficha técnica.
+Álbuns tocam sempre na ordem; dá para começar de qualquer faixa ou ouvir uma
+faixa avulsa. O modo aleatório existe só nas playlists.
+.PP
+O drive padrão é \fB/dev/sr0\fR. O MakeMKV, usado para MKV sem perda, não vem
+nos repositórios: instale-o pelo Flatpak com
+\fBflatpak install \-\-user flathub com.makemkv.MakeMKV\fR.
+.SH COMANDOS
+.TP
+.B tui
+Abre a interface. É o mesmo que rodar sem argumentos.
+.TP
+.B janela
+Abre a interface numa janela (o mesmo que \fBrokuon\fR sem argumentos).
+.TP
+.B info
+Mostra o que há no drive.
+.TP
+.B deps
+Mostra os programas instalados e os que faltam.
+.TP
+.B tocar\-cd [\fIfaixa\fR]
+Toca o CD no terminal.
+.TP
+.B faixas
+Lista as faixas do CD.
+.TP
+.B rip\-cd
+Extrai o CD em FLAC, com tags e capa do MusicBrainz.
+Opções: \fB\-f\fR faixas, \fB\-\-edicao\fR, \fB\-\-artista\fR, \fB\-\-album\fR,
+\fB\-p\fR pasta, \fB\-e\fR ejeta no fim.
+.TP
+.B ficha
+Mostra a ficha técnica de uma edição do MusicBrainz: gravadora, lançamento e
+créditos (composição, arranjo, regência, músicos, gravação...).
+Opções: \fB\-\-mbid\fR id da edição, ou \fB\-\-discid\fR disc ID com
+\fB\-\-album\fR para escolher entre edições.
+.TP
+.B motor
+Tocador usado pela interface. Lê comandos JSON, um por linha, no stdin.
+.TP
+.B tocar\-dvd [\fIarquivo\fR]
+Abre o DVD, uma ISO ou um vídeo no VLC.
+.TP
+.B iso [\fInome\fR]
+Copia o disco para uma ISO. Opções: \fB\-r\fR modo resgate (ddrescue),
+\fB\-p\fR pasta, \fB\-e\fR ejeta no fim.
+.TP
+.B titulos [\fIiso\fR]
+Lista os títulos do DVD ou de uma ISO. Usa o MakeMKV.
+.TP
+.B mkv [\fIiso\fR]
+Converte o DVD ou uma ISO em MKV. Sem \fB\-\-menor\fR, usa o MakeMKV e mantém
+a qualidade original. Com \fB\-\-menor\fR, recomprime em H.265 com o HandBrake.
+Opções: \fB\-t\fR títulos, \fB\-\-principal\fR, \fB\-p\fR pasta,
+\fB\-m\fR minutos (ignora títulos mais curtos; padrão 10).
+.SH VARIÁVEIS DE AMBIENTE
+.TP
+.B DISCO_DEV
+Dispositivo do drive. Padrão: \fB/dev/sr0\fR.
+.TP
+.B DISCO_BACKEND
+Caminho do script \fBdisco\fR que a interface usa.
+.TP
+.B ROKUON_CAPA
+Como desenhar as capas: \fBsextantes\fR (padrão, 2x3 pontos por caractere) ou
+\fBblocos\fR (meios-blocos, para fontes sem os sextantes do Unicode).
+.SH ARQUIVOS
+.TP
+.I /usr/lib/rokuon/disco
+Script principal.
+.TP
+.I /usr/lib/rokuon/tui.py
+Interface, feita com Textual.
+.TP
+.I /usr/lib/rokuon/janela.py
+Janela GTK com um terminal embutido (VTE) que roda a interface e desenha as capas.
+.TP
+.I ~/.local/share/rokuon/playlists/*.m3u8
+Playlists criadas na interface, em M3U comum (outros tocadores leem).
+.TP
+.I ~/.config/rokuon/config.json
+Paleta e cores escolhidas (fundo, bordas, texto e destaque) e o tamanho da janela.
+.TP
+.I ~/.cache/rokuon/
+Fichas técnicas e capas baixadas do MusicBrainz e do Cover Art Archive.
+.SH VEJA TAMBÉM
+.BR handbrake\-cli (1),
+.BR vlc (1),
+.BR ddrescue (1)
