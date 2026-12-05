@@ -43,6 +43,16 @@ FUNDOS = {"grafite": "#121212", "preto": "#000000", "carvao": "#1d1f21", "noite"
           "musgo": "#111a14", "vinho": "#1c1014", "sepia": "#1e1912", "papel": "#f2efe8"}  # versão 0.3
 
 
+def sem_cliques(area):
+    """As camadas por cima do terminal (CRT, disco girando) não podem pegar cliques: uma
+    DrawingArea, com janela própria do GDK, pegava todos mesmo com o pass-through do
+    GtkOverlay. As camadas agora são Gtk.Box (sem janela) e, por garantia, a área de clique
+    da janela onde desenham fica vazia."""
+    janela = area.get_window()
+    if janela is not None:
+        janela.input_shape_combine_region(cairo.Region(), 0, 0)
+
+
 def registra_erro():
     """Guarda o erro em ~/.cache/rokuon/janela.log (aberta pelo atalho, não há terminal)."""
     import traceback
@@ -90,17 +100,19 @@ class Conteudo(Gtk.Overlay):
         self.set_overlay_pass_through(self.imagem, True)  # cliques vão para a interface
         self.lugar, self.carregada = None, None  # retângulo da capa na janela; chave da imagem
         # o disco do ROKUON girando, numa caixa que a interface reserva no player
-        self.disco = Gtk.DrawingArea()
+        self.disco = Gtk.Box()  # sem janela própria do GDK: não tem como pegar os cliques
         self.disco.set_no_show_all(True)
         self.disco.connect("draw", self.desenha_disco)
+        self.disco.connect("realize", sem_cliques)
         self.add_overlay(self.disco)
         self.set_overlay_pass_through(self.disco, True)
         self.logo, self.lugar_logo, self.angulo, self.giro, self.pb_logo = None, None, 0.0, None, None
         # por cima de tudo, a tela de CRT: linhas de varredura e uma faixa de luz descendo devagar
         self.crt, self.crt_y = None, 0
         if cfg.get("crt", True):
-            self.crt = Gtk.DrawingArea()
+            self.crt = Gtk.Box()  # sem janela própria do GDK: não tem como pegar os cliques
             self.crt.connect("draw", self.desenha_crt)
+            self.crt.connect("realize", sem_cliques)
             self.add_overlay(self.crt)
             self.set_overlay_pass_through(self.crt, True)
             GLib.timeout_add(50, self.desce_crt)
@@ -252,14 +264,14 @@ class Conteudo(Gtk.Overlay):
 
     def desenha_crt(self, area, cr):
         w, h = area.get_allocated_width(), area.get_allocated_height()
-        cr.set_source_rgba(0, 0, 0, 0.18)  # uma linha escura a cada três pixels
-        for y in range(0, h, 3):
+        cr.set_source_rgba(0, 0, 0, 0.3)  # uma linha escura a cada dois pixels
+        for y in range(0, h, 2):
             cr.rectangle(0, y, w, 1)
         cr.fill()
         y1 = self.crt_y
         faixa = cairo.LinearGradient(0, y1 - self.CRT_FAIXA, 0, y1)
         faixa.add_color_stop_rgba(0, 1, 1, 1, 0)
-        faixa.add_color_stop_rgba(0.85, 1, 1, 1, 0.035)
+        faixa.add_color_stop_rgba(0.85, 1, 1, 1, 0.06)
         faixa.add_color_stop_rgba(1, 1, 1, 1, 0)
         cr.set_source(faixa)
         cr.rectangle(0, y1 - self.CRT_FAIXA, w, self.CRT_FAIXA)
