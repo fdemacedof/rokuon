@@ -1,3 +1,15 @@
+rokuon (1.1) unstable; urgency=medium
+
+  * Ficha técnica editável nos discos gravados com o ROKUON (主): créditos
+    do disco inteiro ou de cada faixa, guardados em fichas/<disco>.json,
+    na frente do MusicBrainz na ficha e no player.
+  * Videoteca busca o pôster dos filmes na Wikipedia, pelo título e ano
+    tirados do nome do arquivo (sem ano, só quando não há ambiguidade).
+  * Mais fontes em Configurações → Fonte: Spleen, GNU Unifont, OCR-A e IBM
+    Plex Mono (recomendadas no pacote; a página avisa se faltar alguma).
+
+ -- felipe_ferreira <8518620+fdemacedof@users.noreply.github.com>  Sat, 05 Dec 2026 14:00:00 -0300
+
 rokuon (1.0.1) unstable; urgency=medium
 
   * Videoteca no estilo do catálogo: um cartão por vídeo (título e ano

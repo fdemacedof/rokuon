@@ -35,11 +35,14 @@ temas de cores. Abre numa janela própria em que as capas aparecem em imagem de 
 - **Álbuns**: a sua pasta de músicas, um cartão por disco. A ficha técnica junta o
   MusicBrainz (achado pelo id ou pelo nome), outras edições do mesmo disco e as tags
   dos arquivos.
+- **Ficha dos seus discos**: nos discos que você gravou (`主`), dá para completar a
+  ficha com os créditos do disco ou de cada faixa. Fica num JSON por disco em
+  `~/.local/share/rokuon/fichas/` e vale na frente do MusicBrainz.
 - **Importar**: a pasta de um álbum em FLAC, ou os FLACs de dentro de uma ISO, com os
   nomes tirados das tags (`Músicas/<artista>/<álbum> (<ano>)/07 - <título>.flac`) e a
   capa embutida quando a pasta não tem uma.
-- **Videoteca**: as ISOs e MKVs da pasta de vídeos, em cartões com capa, título e ano;
-  importa de outro lugar.
+- **Videoteca**: as ISOs e MKVs da pasta de vídeos, em cartões com título e ano e o
+  pôster do filme, buscado na Wikipedia; importa de outro lugar.
 - **Playlists** em `.m3u8` comuns, que qualquer tocador lê; random só nelas.
 - Remover manda para a lixeira.
 
@@ -53,7 +56,7 @@ temas de cores. Abre numa janela própria em que as capas aparecem em imagem de 
 
 - **Temas**: 20 prontos (mainframe, VT220 âmbar, fósforo P1, ciano CRT…), dezenas de
   cores para bordas, fundo e texto, qualquer cor em `# hex` e "salvar tema atual".
-- **Fonte**: Glass TTY VT220 ou IBM 3270.
+- **Fonte**: Glass TTY VT220, IBM 3270, Spleen, GNU Unifont, OCR-A ou IBM Plex Mono.
 - **Layout**: as divisórias (e a borda do menu) se arrastam; F2, F3 e F4 recolhem
   menu, lista e capa; tudo cresce com a janela.
 - **Teclado ou mouse**: as setas andam pela tela inteira e tudo é clicável.
@@ -72,7 +75,7 @@ temas de cores. Abre numa janela própria em que as capas aparecem em imagem de 
 Baixe o `.deb` da [última versão](https://github.com/fdemacedof/rokuon/releases/latest) e:
 
 ```sh
-sudo apt install ./rokuon_1.0.1_all.deb
+sudo apt install ./rokuon_1.1_all.deb
 ```
 
 Ou gere a partir do código:

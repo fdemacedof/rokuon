@@ -11,7 +11,8 @@ Depends: python3, python3-gi, gir1.2-gstreamer-1.0, gstreamer1.0-plugins-base,
  gstreamer1.0-plugins-good, python3-pil, python3-textual, python3-rich, eject,
  xdg-user-dirs, udev, vlc, gir1.2-gtk-3.0, gir1.2-vte-2.91, gir1.2-gdkpixbuf-2.0,
  python3-gi-cairo, fonts-glasstty, fonts-3270, fonts-dejavu-core, xorriso, libglib2.0-bin
-Recommends: libnotify-bin, xdg-utils
+Recommends: libnotify-bin, xdg-utils, fonts-spleen, fonts-unifont, fonts-ocr-a,
+ fonts-ibm-plex
 Suggests: handbrake-cli, gddrescue, flatpak, zenity
 Description: toca, extrai e copia CDs e DVDs
  ROKUON lê CDs e DVDs e faz quatro coisas:

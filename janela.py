@@ -4,7 +4,7 @@ capas aparecem como imagens de verdade, desenhadas por cima, no lugar que a inte
 A interface (tui.py) conversa com a janela por um socket Unix (variável ROKUON_JANELA),
 uma mensagem JSON por linha:
   interface -> janela: capa {arq, x, y, w, h} ou null (em células), fundo e texto "#rrggbb",
-                       fonte "glasstty" | "3270" | "sistema",
+                       fonte "glasstty" | "3270" | "spleen" | "unifont" | "ocra" | "plex" | "sistema",
                        logo {x, y, w, h, gira} ou null (o disco do ROKUON girando no player),
                        escolhe_arquivo {id, titulo, pasta, tipos}
   janela -> interface: celula [largura, altura] em pixels, arquivo {id, caminho}
@@ -36,7 +36,9 @@ LOGO = next((s for s in (PASTA / "debian" / "rokuon.svg", Path("/usr/share/icons
              if s.exists()), None)
 # fontes da janela: família e quanto maior que a monoespaçada do sistema, para dar mais ou menos
 # o mesmo número de colunas (a Glass TTY e a 3270 desenham letras menores no mesmo tamanho)
-FONTES = {"glasstty": ("Glass TTY VT220", 1.3), "3270": ("IBM 3270", 1.2), "sistema": (None, 1.0)}
+FONTES = {"glasstty": ("Glass TTY VT220", 1.3), "3270": ("IBM 3270", 1.2), "spleen": ("Spleen 8x16", 1.09),
+          "unifont": ("Unifont", 1.18), "ocra": ("OCRA", 0.82), "plex": ("IBM Plex Mono", 1.0),
+          "sistema": (None, 1.0)}
 GIRO = 0.55  # voltas por segundo, perto de um LP (33⅓ rpm)
 CONFIG = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "rokuon" / "config.json"
 FUNDOS = {"grafite": "#121212", "preto": "#000000", "carvao": "#1d1f21", "noite": "#0e1525",

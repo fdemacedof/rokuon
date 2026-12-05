@@ -64,7 +64,21 @@ SOLTOS = [("ajuda", "?", "ajuda")]
 
 LOGO = next((s for s in (Path(__file__).resolve().parent / "debian" / "rokuon.svg",
                          Path("/usr/share/icons/hicolor/scalable/apps/rokuon.svg")) if s.exists()), None)
-FONTES = [("glasstty", "Glass TTY VT220"), ("3270", "IBM 3270")]
+# (id, nome, família no fontconfig, pacote): as duas primeiras vêm com o ROKUON, as outras são recomendadas
+FONTES = [("glasstty", "Glass TTY VT220", "Glass TTY VT220", "fonts-glasstty"),
+          ("3270", "IBM 3270", "IBM 3270", "fonts-3270"),
+          ("spleen", "Spleen", "Spleen 8x16", "fonts-spleen"),
+          ("unifont", "GNU Unifont", "Unifont", "fonts-unifont"),
+          ("ocra", "OCR-A", "OCRA", "fonts-ocr-a"),
+          ("plex", "IBM Plex Mono", "IBM Plex Mono", "fonts-ibm-plex")]
+
+
+def familias_instaladas():
+    try:
+        r = subprocess.run(["fc-list", ":", "family"], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return {f.strip() for linha in r.stdout.splitlines() for f in linha.split(",")}
 ACOES_MENU = ("nova_pl", "importar", "importar_iso", "importar_mus")  # itens que fazem algo, sem página
 GRAVADO = "[bold #ffffff on #2a5db0]主[/] "  # 主 (dono): gravado por você com o ROKUON, um ícone azul reduzido
 VISUAIS = [("barras", "barras do áudio"), ("logo", "disco girando"), ("nada", "nenhuma")]
@@ -130,7 +144,7 @@ COLUNAS_COR = [("borda", BORDAS, "#cores_borda"), ("fundo", FUNDOS, "#cores_fund
 IDIOMAS = {"Italian": "italiano", "Portuguese": "português", "English": "inglês",
            "Spanish": "espanhol", "French": "francês", "German": "alemão",
            "Japanese": "japonês", "?": "sem idioma"}
-VERSAO = "1.0.1"
+VERSAO = "1.1"
 README = "https://github.com/fdemacedof/rokuon"
 # o manual, no estilo dos detonados antigos: texto puro, até 78 colunas
 AJUDA = r"""
@@ -210,6 +224,12 @@ AJUDA = r"""
   que manda a pasta do álbum para a lixeira. A ficha junta o MusicBrainz
   (achado pelo id gravado no FLAC ou, num álbum importado, pelo nome),
   outras edições do mesmo disco e as tags dos arquivos (COMPOSER...).
+
+  --- Ficha dos seus discos ---
+  Nos discos que você gravou (主), a ficha tem "editar ficha": escolha o
+  disco inteiro ou uma faixa, escreva o papel (composição, piano...) e os
+  nomes. Vale na frente do MusicBrainz e fica guardado, um arquivo por
+  disco, em ~/.local/share/rokuon/fichas/ - o começo de uma base própria.
   Enter numa faixa toca a partir dela; s toca só ela; + põe numa
   playlist. A faixa tocando fica num retângulo com scan de TV antiga.
 
@@ -229,8 +249,9 @@ AJUDA = r"""
 
   --- Videoteca ---
   As ISOs e MKVs da pasta de vídeos, em cartões como os álbuns: título e
-  ano tirados do nome do arquivo, tipo e tamanho, e a capa (clique nela
-  para escolher; uma imagem com o mesmo nome do vídeo também vale).
+  ano tirados do nome do arquivo, tipo e tamanho, e a capa: o pôster vem
+  da Wikipedia pelo título e ano (sem ano, só se não houver dúvida); dá
+  para clicar nela e escolher, e uma imagem com o nome do vídeo também vale.
   Enter (ou [ ▶ assistir ]) assiste; "↑ importar" copia um de outro
   lugar; remover (ou Del) manda para a lixeira. 主 nas ISOs gravadas aqui.
 
@@ -310,8 +331,9 @@ AJUDA = r"""
   atual" guarda a combinação; Del remove um tema salvo.
 
   --- Fonte ---
-  Glass TTY VT220 ou IBM 3270. Vale para a janela do ROKUON; no terminal
-  vale a fonte do terminal.
+  Glass TTY VT220 ou IBM 3270 (as duas vêm junto); Spleen, GNU Unifont,
+  OCR-A e IBM Plex Mono, se instaladas (o pacote recomenda). Vale para a
+  janela do ROKUON; no terminal vale a fonte do terminal.
 
 ==============================================================================
   [08] TECLAS
@@ -1198,6 +1220,70 @@ class PainelAlbum(Vertical):
         self.app.toca_album_daqui(self, e.option_index)
 
 
+class EditaFicha(ModalScreen):
+    """Créditos escritos por quem gravou o disco: do disco inteiro ou de uma faixa."""
+    BINDINGS = [Binding("escape", "dismiss(None)", "voltar"), Binding("delete", "tira", "remover", show=False)]
+
+    def __init__(self, alb):
+        super().__init__()
+        self.alb = alb
+
+    def compose(self) -> ComposeResult:
+        alb = self.alb
+        onde = [("disco inteiro", "geral")] + [(f"{x['n']:02d}  {x['titulo']}", f"{x['n']:02d}") for x in alb["faixas"]]
+        with Vertical(id="caixa", classes="neutra editor"):
+            yield Static(f"{GRAVADO}[b]ficha de {escape(alb['album'])}[/b]")
+            yield Static("o que você escrever aparece na ficha e no player, na frente do MusicBrainz.", classes="nota")
+            yield Select(onde, value="geral", allow_blank=False, id="ed_onde", classes="compacto")
+            with Horizontal(classes="ed_linha"):
+                yield Input(placeholder="papel (composição, piano, produção...)", id="ed_papel", classes="compacto")
+                yield Input(placeholder="nomes", id="ed_nomes", classes="compacto")
+            with Horizontal(classes="botoes"):
+                yield Button("voltar", id="nao")
+                yield Button("adicionar", variant="primary", id="ed_add")
+            yield OptionList(id="ed_lista", classes="lista")
+
+    def on_mount(self):
+        self.mostra()
+        self.query_one("#ed_papel").focus()
+
+    def mostra(self):
+        lista = self.query_one("#ed_lista", OptionList)
+        lista.clear_options()
+        self.itens = self.app.creditos_usuario_lista(self.alb)
+        for onde, papel, nomes in self.itens:
+            lista.add_option(f"[dim]{'disco' if onde == 'geral' else 'faixa ' + onde}[/]  {escape(papel)}  {escape(nomes)}")
+
+    @on(Button.Pressed, "#ed_add")
+    @on(Input.Submitted, "#ed_nomes")
+    def adiciona(self):
+        papel = self.query_one("#ed_papel", Input).value.strip()
+        nomes = self.query_one("#ed_nomes", Input).value.strip()
+        if not papel or not nomes:
+            self.app.notify("escreva o papel e os nomes.", severity="warning")
+            return
+        onde = self.query_one("#ed_onde", Select).value
+        self.app.grava_credito_usuario(self.alb, onde, papel, nomes)
+        self.query_one("#ed_papel", Input).value = self.query_one("#ed_nomes", Input).value = ""
+        self.query_one("#ed_papel").focus()
+        self.mostra()
+
+    @on(Input.Submitted, "#ed_papel")
+    def _proximo(self):
+        self.query_one("#ed_nomes").focus()
+
+    def action_tira(self):
+        lista = self.query_one("#ed_lista", OptionList)
+        k = lista.highlighted
+        if self.focused is lista and k is not None and k < len(self.itens):
+            self.app.tira_credito_usuario(self.alb, *self.itens[k][:2])
+            self.mostra()
+
+    @on(Button.Pressed, "#nao")
+    def _volta(self):
+        self.dismiss(None)
+
+
 class PainelVideo(Vertical):
     """Um vídeo da videoteca: a capa (pôster), o título, ano, tipo e tamanho, e os botões."""
     video = None
@@ -1318,17 +1404,25 @@ class EscolhaPlaylist(Vertical):
 
 
 class Ficha(ModalScreen):
-    BINDINGS = [Binding("escape", "dismiss", "fechar")]
+    BINDINGS = [Binding("escape", "dismiss(None)", "fechar")]
 
-    def __init__(self, texto):
+    def __init__(self, texto, editavel=False):
         super().__init__()
-        self.texto = texto
+        self.texto, self.editavel = texto, editavel
 
     def compose(self) -> ComposeResult:
         with Vertical(id="ficha"):
             with VerticalScroll(id="ficha_texto"):
                 yield Static(self.texto)
-            yield Static("[dim]fontes: MusicBrainz e as tags dos arquivos   esc fecha[/]")
+            if self.editavel:  # só nos discos gravados aqui: a base própria começa por eles
+                yield Static(f"{GRAVADO}você gravou este disco: complete a ficha com o que souber.")
+                with Horizontal(classes="acoes"):
+                    yield Button("editar ficha", variant="primary", id="b_editar_ficha")
+            yield Static("[dim]fontes: você, MusicBrainz e as tags dos arquivos   esc fecha[/]")
+
+    @on(Button.Pressed, "#b_editar_ficha")
+    def _editar(self):
+        self.dismiss("editar")
 
     def on_mount(self):
         self.query_one("#ficha_texto").focus()
@@ -1442,7 +1536,13 @@ class Discos(App):
     .barra .t_barra { width: 7; color: $text-muted; text-align: right; }
     .barra Bar { width: 1fr; }
     #log { height: 4; }
-    Confirma, Pergunta, PedeNome, Ficha { align: center middle; }
+    Confirma, Pergunta, PedeNome, Ficha, EditaFicha { align: center middle; }
+    #caixa.editor { width: 90; max-width: 95%; }
+    .editor .ed_linha { height: 1; margin-top: 1; }
+    .editor #ed_papel { width: 2fr; margin-right: 2; }
+    .editor #ed_nomes { width: 3fr; }
+    .editor #ed_onde { margin-top: 1; }
+    .editor #ed_lista { height: auto; max-height: 12; margin-top: 1; }
     #caixa { width: 60; max-width: 90%; height: auto; padding: 1 2; background: $surface; border: thick $error; }
     #caixa.neutra { border: heavy $borda; }
     #nome_novo { margin-top: 1; }
@@ -2271,7 +2371,10 @@ class Discos(App):
     def monta_fontes(self):
         lista = self.w("#fonte_lista", OptionList)
         lista.clear_options()
-        lista.add_options([nome for _, nome in FONTES])
+        instaladas = familias_instaladas()
+        lista.add_options([nome if instaladas is None or familia in instaladas
+                           else f"{nome}  [dim](não instalada: sudo apt install {pacote})[/]"
+                           for _, nome, familia, pacote in FONTES])
         ids = [f[0] for f in FONTES]
         atual = self.cfg.get("fonte", "glasstty")
         lista.highlighted = ids.index(atual) if atual in ids else 0
@@ -2581,6 +2684,34 @@ class Discos(App):
         self.w("#painel_video").display = self.w("#div_videos").display = not vazia
         self.mostra_video(lista[k] if lista else None)
         self.ajusta_layout()
+        faltam = [v for v in lista if not v["capa"]]
+        if faltam:
+            self.busca_capas_videos(faltam)
+
+    @work(thread=True, group="capas_video", exclusive=True)
+    def busca_capas_videos(self, videos):
+        """Pôsteres dos filmes pela Wikipedia (título + ano do nome do arquivo). Quando não acha,
+        anota e só tenta de novo depois de uma semana."""
+        for v in videos:
+            nada = Path(v["destino"] + ".sem")
+            try:
+                if nada.exists() and time.time() - nada.stat().st_mtime < 7 * 86400:
+                    continue
+            except OSError:
+                pass
+            achada = disco.capa_filme(v["album"], v["ano"], v["destino"])
+            if achada:
+                self.call_from_thread(self.capa_do_video, v, str(achada))
+            else:
+                try:
+                    nada.parent.mkdir(parents=True, exist_ok=True)
+                    nada.touch()
+                except OSError:
+                    pass
+
+    def capa_do_video(self, v, arq):
+        v["capa"] = arq
+        self.redesenha_capas(v)
 
     def mostra_video(self, v):
         painel = self.w("#painel_video", PainelVideo)
@@ -3043,6 +3174,51 @@ class Discos(App):
             return alb.get("mbid") or alb.get("discid")
         return f"busca-{alb['artista']}-{alb['album']}" if alb.get("artista") and alb.get("album") else None
 
+    def arquivo_usuario(self, alb):
+        """Onde ficam os créditos escritos por você para este disco (um JSON por disco)."""
+        chave = alb.get("discid") or alb.get("mbid") or Path(alb.get("pasta") or alb.get("album", "disco")).name
+        return disco.DADOS / "fichas" / f"{disco.nome_seguro(chave)}.json"
+
+    def ficha_usuario(self, alb):
+        try:
+            return json.loads(self.arquivo_usuario(alb).read_text())
+        except (OSError, ValueError):
+            return {}
+
+    def creditos_usuario_lista(self, alb):
+        u = self.ficha_usuario(alb)
+        itens = [("geral", p, v) for p, v in u.get("geral", [])]
+        for n, pares in sorted(u.get("faixas", {}).items()):
+            itens += [(n, p, v) for p, v in pares]
+        return itens
+
+    def grava_credito_usuario(self, alb, onde, papel, nomes):
+        u = self.ficha_usuario(alb)
+        u.update(versao=1, album=alb.get("album", ""), artista=alb.get("artista", ""), mbid=alb.get("mbid"),
+                 discid=alb.get("discid"), atualizado=time.strftime("%Y-%m-%dT%H:%M:%S"))
+        pares = u.setdefault("geral", []) if onde == "geral" else u.setdefault("faixas", {}).setdefault(onde, [])
+        pares[:] = [x for x in pares if x[0].casefold() != papel.casefold()] + [[papel, nomes]]
+        self.salva_usuario(alb, u)
+
+    def tira_credito_usuario(self, alb, onde, papel):
+        u = self.ficha_usuario(alb)
+        if onde == "geral":
+            u["geral"] = [x for x in u.get("geral", []) if x[0] != papel]
+        else:
+            u.setdefault("faixas", {})[onde] = [x for x in u["faixas"].get(onde, []) if x[0] != papel]
+        self.salva_usuario(alb, u)
+
+    def salva_usuario(self, alb, u):
+        arq = self.arquivo_usuario(alb)
+        try:
+            arq.parent.mkdir(parents=True, exist_ok=True)
+            arq.write_text(json.dumps(u, ensure_ascii=False, indent=1))
+        except OSError as e:
+            self.notify(f"erro: {escape(e.strerror or e)}", severity="error")
+        for p in self.paineis():
+            if p.album is alb:
+                self.prepara_ficha(p)
+
     def ficha_completa(self, alb):
         """A ficha do MusicBrainz somada ao que vem nas tags dos FLACs (compositor, selo...).
         Só com tags, já há ficha; o MusicBrainz vem na frente quando os dois têm o mesmo papel."""
@@ -3067,6 +3243,16 @@ class Discos(App):
                 if not any(p == q for q, _ in x["creditos"]) and not any(p == q for q, _ in d["geral"]):
                     x["creditos"].append([p, v])
         d["faixas"] = sorted((x for x in por_n.values() if x["creditos"]), key=lambda x: x["n"])
+        u = self.ficha_usuario(alb) if alb else {}  # o que você escreveu vem na frente de tudo
+        for p, v in u.get("geral", []):
+            d["geral"] = [x for x in d["geral"] if x[0].casefold() != p.casefold()] + [[p, v]]
+        por_n = {x["n"]: x for x in d["faixas"]}
+        for n, pares in u.get("faixas", {}).items():
+            x = por_n.setdefault(n, {"n": n, "titulo": next((f["titulo"] for f in alb.get("faixas", [])
+                                                             if f"{f.get('n') or 0:02d}" == n), ""), "creditos": []})
+            for p, v in pares:
+                x["creditos"] = [c for c in x["creditos"] if c[0].casefold() != p.casefold()] + [[p, v]]
+        d["faixas"] = sorted((x for x in por_n.values() if x["creditos"]), key=lambda x: x["n"])
         d["tem"] = bool(f.get("tem") or d["geral"] or d["faixas"] or d["dados"])
         return d
 
@@ -3076,8 +3262,8 @@ class Discos(App):
         k = self.chave_ficha(alb)
         f = self.fichas.get(k)
         completa = self.ficha_completa(alb)
-        b.display = (bool(k) and f is None) or completa["tem"]
-        b.disabled = f is None and bool(k) and not completa["tem"]
+        b.display = (bool(k) and f is None) or completa["tem"] or bool(alb.get("gravado"))
+        b.disabled = f is None and bool(k) and not completa["tem"] and not alb.get("gravado")
         selo = next((v for p, v in completa["dados"] if p == "Gravadora"), "")
         painel.query_one(".selo").update(escape(selo))
         if k and f is None and k not in self.fichas_pedidas:
@@ -3112,9 +3298,14 @@ class Discos(App):
             self.atualiza_tela(tudo=True)
 
     def abre_ficha(self, painel):
-        f = self.ficha_completa(painel.album or {})
-        if f["tem"]:
-            self.push_screen(Ficha(texto_ficha(f)))
+        alb = painel.album or {}
+        f = self.ficha_completa(alb)
+        editavel = bool(alb.get("gravado"))
+        if f["tem"] or editavel:
+            def depois(acao):
+                if acao == "editar":
+                    self.push_screen(EditaFicha(alb), lambda _: self.abre_ficha(painel))
+            self.push_screen(Ficha(texto_ficha(f), editavel), depois)
 
     # ---------- tocador ----------
 

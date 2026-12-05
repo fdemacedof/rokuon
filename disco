@@ -387,6 +387,50 @@ def dimensoes_imagem(arq):
         return None
 
 
+def capa_filme(titulo, ano, base):
+    """Pôster de um filme pela Wikipedia (o do quadro de informações do verbete), sem chave de
+    acesso. Só aceita o verbete com o mesmo título e o mesmo ano; sem ano, só quando há um único
+    filme com aquele título (senão a capa podia ser de outro). Grava em base + .jpg/.png e
+    devolve o caminho, ou None."""
+    ano = ano if re.fullmatch(r"\d{4}", ano or "") else ""
+    if not titulo:
+        return None
+    ua = {"User-Agent": "rokuon/1.1 (https://github.com/fdemacedof/rokuon)"}
+
+    def pega(url):
+        with urllib.request.urlopen(urllib.request.Request(url, headers=ua), timeout=20) as r:
+            return r.read(), r.headers.get("Content-Type", "")
+    norma = lambda s: re.sub(r"\s*\([^)]*\)\s*$", "", s).casefold().strip()
+    try:
+        q = urllib.parse.quote(f"{titulo} {ano} film".replace("  ", " "))
+        busca = json.loads(pega("https://en.wikipedia.org/w/api.php?action=query&list=search"
+                                f"&format=json&srlimit=8&srsearch={q}")[0])
+        filmes = []
+        for r in busca.get("query", {}).get("search", []):
+            if norma(r["title"]) != norma(titulo):
+                continue
+            s = json.loads(pega("https://en.wikipedia.org/api/rest_v1/page/summary/"
+                                + urllib.parse.quote(r["title"].replace(" ", "_")))[0])
+            desc = (s.get("description") or "").casefold()
+            img = (s.get("originalimage") or s.get("thumbnail") or {}).get("source")
+            if "film" in desc and (not ano or ano in desc or ano in r["title"]):
+                filmes.append(img)
+                if ano:
+                    break
+        if len(filmes) == 1 and filmes[0]:
+            dados, tipo = pega(filmes[0])
+            ext = ".png" if "png" in tipo else ".jpg" if ("jpeg" in tipo or "jpg" in tipo) else None
+            if not ext:
+                return None
+            destino = Path(f"{base}{ext}")
+            destino.parent.mkdir(parents=True, exist_ok=True)
+            destino.write_bytes(dados)
+            return destino
+    except (OSError, ValueError, KeyError):
+        return None
+    return None
+
+
 def baixa_capa_mb(mbid, destino):
     """Frente da edição no Cover Art Archive (1200 px, ou 500 se não houver); devolve se conseguiu."""
     dados = None
