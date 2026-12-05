@@ -29,7 +29,7 @@ temas de cores. Abre numa janela própria em que as capas aparecem em imagem de 
   discos riscados com o ddrescue.
 - **DVD → MKV**: sem perda (MakeMKV) ou recomprimido em H.265 (HandBrake). No DVD,
   `↓ gravar` oferece ISO, MKV ou os dois.
-- O que você gravou com o ROKUON ganha um `●` vermelho no catálogo.
+- O que você gravou com o ROKUON ganha o selo azul `主` (dono) no catálogo.
 
 ### Catalogar
 - **Álbuns**: a sua pasta de músicas, um cartão por disco. A ficha técnica junta o
@@ -38,9 +38,12 @@ temas de cores. Abre numa janela própria em que as capas aparecem em imagem de 
 - **Importar**: a pasta de um álbum em FLAC, ou os FLACs de dentro de uma ISO, com os
   nomes tirados das tags (`Músicas/<artista>/<álbum> (<ano>)/07 - <título>.flac`) e a
   capa embutida quando a pasta não tem uma.
-- **Videoteca**: as ISOs e MKVs da pasta de vídeos; importa de outro lugar.
+- **Videoteca**: as ISOs e MKVs da pasta de vídeos, em cartões com capa, título e ano;
+  importa de outro lugar.
 - **Playlists** em `.m3u8` comuns, que qualquer tocador lê; random só nelas.
 - Remover manda para a lixeira.
+
+![A videoteca: um cartão por vídeo, com capa](docs/videoteca.png)
 
 | Ficha técnica | Playlists |
 |---|---|
@@ -69,7 +72,7 @@ temas de cores. Abre numa janela própria em que as capas aparecem em imagem de 
 Baixe o `.deb` da [última versão](https://github.com/fdemacedof/rokuon/releases/latest) e:
 
 ```sh
-sudo apt install ./rokuon_1.0_all.deb
+sudo apt install ./rokuon_1.0.1_all.deb
 ```
 
 Ou gere a partir do código:

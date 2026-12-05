@@ -1,3 +1,17 @@
+rokuon (1.0.1) unstable; urgency=medium
+
+  * Videoteca no estilo do catálogo: um cartão por vídeo (título e ano
+    tirados do nome do arquivo, tipo e tamanho) e o painel com a capa, que
+    se escolhe clicando nela; enter assiste, Del remove.
+  * Caixinha do drive com uma bolinha: verde com drive, vermelha sem.
+  * O que você gravou com o ROKUON ganha o selo azul 主 (dono) no lugar da
+    bolinha vermelha.
+  * Os quatro botões do álbum sempre cabem.
+  * Janela: as camadas de CRT e do disco não pegam mais os cliques; CRT
+    mais intenso.
+
+ -- felipe_ferreira <8518620+fdemacedof@users.noreply.github.com>  Sat, 05 Dec 2026 12:00:00 -0300
+
 rokuon (1.0) unstable; urgency=medium
 
   * O player abre dentro do layout, no lugar das páginas e com o menu

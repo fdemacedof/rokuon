@@ -5,6 +5,7 @@ import importlib.util
 import json
 import os
 import random
+import re
 import shutil
 import socket
 import struct
@@ -65,7 +66,7 @@ LOGO = next((s for s in (Path(__file__).resolve().parent / "debian" / "rokuon.sv
                          Path("/usr/share/icons/hicolor/scalable/apps/rokuon.svg")) if s.exists()), None)
 FONTES = [("glasstty", "Glass TTY VT220"), ("3270", "IBM 3270")]
 ACOES_MENU = ("nova_pl", "importar", "importar_iso", "importar_mus")  # itens que fazem algo, sem página
-GRAVADO = "[#ba3c5b]●[/] "  # marca dos álbuns e ISOs gravados com o ROKUON (o vermelho do REC)
+GRAVADO = "[bold #ffffff on #2a5db0]主[/] "  # 主 (dono): gravado por você com o ROKUON, um ícone azul reduzido
 VISUAIS = [("barras", "barras do áudio"), ("logo", "disco girando"), ("nada", "nenhuma")]
 
 # painéis que se recolhem e mudam de largura (arrastando as divisórias); fica salvo na configuração
@@ -129,7 +130,7 @@ COLUNAS_COR = [("borda", BORDAS, "#cores_borda"), ("fundo", FUNDOS, "#cores_fund
 IDIOMAS = {"Italian": "italiano", "Portuguese": "português", "English": "inglês",
            "Spanish": "espanhol", "French": "francês", "German": "alemão",
            "Japanese": "japonês", "?": "sem idioma"}
-VERSAO = "1.0"
+VERSAO = "1.0.1"
 README = "https://github.com/fdemacedof/rokuon"
 # o manual, no estilo dos detonados antigos: texto puro, até 78 colunas
 AJUDA = r"""
@@ -180,7 +181,7 @@ AJUDA = r"""
 
   ESQUERDA   o menu, em grupos: Reproduzir, Catálogo, Ferramentas,
              Configurações e Ajuda. Enter abre um grupo e fecha o outro.
-  CANTO      a caixinha do drive:
+  CANTO      a caixinha do drive (a bolinha fica vermelha sem drive):
                drive 入 ON     drive ligado, sem disco
                drive 切 OFF    drive não detectado
                drive │ título  com disco (o título rola se não couber)
@@ -201,7 +202,7 @@ AJUDA = r"""
 
   --- Álbuns ---
   Cada disco da pasta de músicas aparece num cartão: título, artista e
-  ano · faixas · duração. ● marca o que você gravou com o ROKUON.
+  ano · faixas · duração. 主 (dono) marca o que você gravou com o ROKUON.
   Ao entrar num álbum, a lista se recolhe para dar espaço; Esc traz de
   volta.
 
@@ -227,9 +228,11 @@ AJUDA = r"""
   faz o mesmo com os FLACs de dentro de uma ISO (disco de dados).
 
   --- Videoteca ---
-  As ISOs e MKVs da pasta de vídeos (● nas ISOs gravadas aqui). Enter
-  (ou [ ▶ ]) assiste. "↑ Importar ISO/MKV" copia um de outro lugar;
-  Remover (ou Del) manda para a lixeira.
+  As ISOs e MKVs da pasta de vídeos, em cartões como os álbuns: título e
+  ano tirados do nome do arquivo, tipo e tamanho, e a capa (clique nela
+  para escolher; uma imagem com o mesmo nome do vídeo também vale).
+  Enter (ou [ ▶ assistir ]) assiste; "↑ importar" copia um de outro
+  lugar; remover (ou Del) manda para a lixeira. 主 nas ISOs gravadas aqui.
 
   --- Playlists ---
   Arquivos .m3u8 comuns, que qualquer tocador lê. "+ Nova playlist" no
@@ -814,12 +817,17 @@ class CaixaDrive(Horizontal):
     """O drive, no canto de baixo do menu: 入 ON, 切 OFF ou o título do disco rolando."""
 
     def compose(self) -> ComposeResult:
+        yield Label("●", id="cx_led")
         yield Label("drive", id="cx_rotulo")
         yield Label("┃", id="cx_sep")
         yield Letreiro("…", id="cx_texto")
 
-    def mostra(self, texto, disco=False):
+    def mostra(self, texto, disco=False, led="on"):
+        """`led`: "on" (verde, drive ligado), "off" (vermelho, sem drive) ou "nada" (ainda lendo)."""
         self.query_one("#cx_sep").display = disco
+        luz = self.query_one("#cx_led")
+        luz.set_class(led == "off", "off")
+        luz.set_class(led == "nada", "nada")
         self.query_one(Letreiro).muda(texto)
 
     def on_click(self, e):
@@ -836,11 +844,6 @@ class CaixaDrive(Horizontal):
 class LogoDisco(Static):
     """O disco do ROKUON girando. Na janela fica liso e a janela desenha por cima; no
     terminal mostra os quadros em blocos que o motor prepara."""
-
-
-class ListaVideos(OptionList):
-    """A videoteca: Del manda o vídeo para a lixeira."""
-    BINDINGS = [Binding("delete", "app.remove_video", "remover")]
 
 
 class ListaTemas(OptionList):
@@ -1013,12 +1016,13 @@ class Cartao(Vertical):
     def compose(self) -> ComposeResult:
         titulo, autor, resto = self.textos
         yield Static(titulo, classes="c_titulo")
-        yield Static(autor, classes="c_autor")
+        if autor:  # um vídeo sem ano no nome não deixa linha em branco
+            yield Static(autor, classes="c_autor")
         yield Static(resto, classes="c_resto")
 
     def on_click(self):
         self.parent.destaca(self.k)
-        self.parent.post_message(Colecao.Escolhido(self.k))
+        self.parent.post_message(Colecao.Escolhido(self.parent, self.k))
 
 
 class Colecao(VerticalScroll):
@@ -1032,15 +1036,23 @@ class Colecao(VerticalScroll):
         Binding("left", "app.navega('left')", show=False), Binding("right", "app.navega('right')", show=False),
     ]
 
-    class Destacado(Message):
-        def __init__(self, k):
+    class _Mensagem(Message):
+        def __init__(self, colecao, k):
             super().__init__()
-            self.k = k
+            self.colecao, self.k = colecao, k
 
-    class Escolhido(Message):
-        def __init__(self, k):
-            super().__init__()
-            self.k = k
+        @property
+        def control(self):  # deixa o @on escolher a coleção pelo id (#lista_albuns, #lista_videos)
+            return self.colecao
+
+    class Destacado(_Mensagem):
+        pass
+
+    class Escolhido(_Mensagem):
+        pass
+
+    class Remover(_Mensagem):
+        pass
 
     highlighted = None
 
@@ -1062,7 +1074,7 @@ class Colecao(VerticalScroll):
         if k != self.highlighted:
             self.highlighted = k
             if avisa:
-                self.post_message(self.Destacado(k))
+                self.post_message(self.Destacado(self, k))
 
     def action_anda(self, passo):
         self.destaca((self.highlighted or 0) + passo)
@@ -1072,11 +1084,11 @@ class Colecao(VerticalScroll):
 
     def action_escolhe(self):
         if self.highlighted is not None:
-            self.post_message(self.Escolhido(self.highlighted))
+            self.post_message(self.Escolhido(self, self.highlighted))
 
     def action_remove(self):
-        if self.highlighted is not None and self.highlighted < len(self.app.biblioteca):
-            self.app.remove_album(self.app.biblioteca[self.highlighted])
+        if self.highlighted is not None:
+            self.post_message(self.Remover(self, self.highlighted))
 
 
 class FaixasAlbum(OptionList):
@@ -1184,6 +1196,22 @@ class PainelAlbum(Vertical):
     def _daqui(self, e):
         e.stop()
         self.app.toca_album_daqui(self, e.option_index)
+
+
+class PainelVideo(Vertical):
+    """Um vídeo da videoteca: a capa (pôster), o título, ano, tipo e tamanho, e os botões."""
+    video = None
+
+    def compose(self) -> ComposeResult:
+        with Horizontal(classes="esq"):
+            yield Capa(classes="capa")
+            with Vertical(classes="info"):
+                yield Static(classes="titulo nome")
+                yield Static(classes="nota meta")
+                yield Static(classes="nota arquivo")
+                with Horizontal(classes="acoes"):
+                    yield Button("▶ assistir", variant="primary", id="b_tocar")
+                    yield Button("remover", id="b_remover_video")
 
 
 class Confirma(ModalScreen[bool]):
@@ -1360,14 +1388,19 @@ class Discos(App):
     #lateral { width: 24; height: 1fr; background: $background; }
     #lateral > #menu { width: 100%; }
     #caixa_drive { height: 3; border: heavy $borda-suave; padding: 0 1; }
+    #cx_led { width: auto; color: $success; margin-right: 1; }
+    #cx_led.off { color: #d9534f; }
+    #cx_led.nada { color: $text-muted; }
     #cx_rotulo { width: auto; color: $text-muted; margin-right: 1; }
     #cx_sep { width: auto; color: $borda-suave; margin-right: 1; }
     #cx_texto { width: 1fr; }
     #disco_nada .acoes { margin-top: 1; }
     #dvd_formatos { display: none; }
     #dvd_formatos.ativa { display: block; }
-    #vt_cheia { height: 1fr; }
-    #t_lista { height: auto; max-height: 1fr; }
+    #painel_video { padding-left: 2; height: 1fr; }
+    PainelVideo > .esq { layout: horizontal; height: auto; }
+    PainelVideo .info { width: 1fr; height: auto; margin-left: 3; }
+    PainelVideo .acoes { margin-top: 1; }
     Divisor { width: 1; height: 1fr; color: $borda-suave; }
     Divisor.ativo { color: $borda; }
     .aviso { color: $warning; margin-bottom: 1; }
@@ -1532,6 +1565,7 @@ class Discos(App):
         self.pl_nome, self.pl_faixas = None, []
         self.lado_w = 30
         self.lay = {**LAYOUT, **self.cfg.get("layout", {})}
+        self.videoteca = []
         self.visual = self.cfg.get("visual") if self.cfg.get("visual") in dict(VISUAIS) else "barras"
         self.np_aberto, self.np_tam, self.np_antes, self.np_faixa = False, None, None, None
         self._esp = (None, None)  # (motor, ligado): o que foi pedido ao motor
@@ -1580,13 +1614,11 @@ class Discos(App):
                                     yield Button("ISO", id="b_dvd_iso")
                                     yield Button("MKV", id="b_dvd_mkv")
                                     yield Button("ISO + MKV", id="b_dvd_ambos")
-                with Vertical(id="assistir", classes="pagina"):
-                    with Vertical(id="vt_cheia"):
-                        yield ListaVideos(id="t_lista", classes="lista")
-                        with Horizontal(classes="acoes"):
-                            yield Button("▶", variant="primary", id="b_tocar")
-                            yield Button("↑ importar", id="b_importar_iso")
-                            yield Button("remover", id="b_remover_video")
+                with Horizontal(id="assistir", classes="pagina corpo"):
+                    with Vertical(classes="lado", id="lado_videos"):
+                        yield Colecao(id="lista_videos")
+                    yield Divisor("lista", linha=True, id="div_videos")
+                    yield PainelVideo(id="painel_video")
                     with Vertical(id="vt_vazia", classes="vazio"):
                         yield Static("videoteca vazia", classes="titulo")
                         yield Static("insira um disco para gravar ↓", classes="nota")
@@ -1767,6 +1799,9 @@ class Discos(App):
         sem_lista = lay["lista_oculta"] or self.lista_auto or (self.biblioteca_lida and not self.biblioteca)
         lado.display = not sem_lista
         lado.styles.width = self.lado_w
+        lado_v = self.w("#lado_videos")
+        lado_v.display = not lay["lista_oculta"] and bool(self.videoteca)
+        lado_v.styles.width = self.lado_w
         base = W - menu_w - 1 - 2 - 4  # menu, divisória, borda das páginas, margem da página
         lista = 0 if sem_lista else self.lado_w
         self._larg_detalhe = base - lista - 3
@@ -1779,6 +1814,9 @@ class Discos(App):
             self.tam_dvd = tam
             if self.dvd:
                 self.mostra_capa(self.w("#dvd_capa", Capa), self.dvd, tam)
+            pv = self.w("#painel_video", PainelVideo)
+            if pv.video:
+                self.mostra_capa(pv.query_one(Capa), pv.video, self.tam_poster())
         for p in self.paineis():
             larg = base - (lista + 3 if p.id == "painel_bib" else 0)
             p._larg = larg
@@ -1803,7 +1841,8 @@ class Discos(App):
                     linhas = round(cols / razao)
             tam = (cols, linhas) if linhas >= 6 and cols >= 10 and not lay["capa_oculta"] else None
             p.set_class(largo, "largo")
-            p.query_one(".info").styles.width = (cols if tam else 34) if largo else "1fr"
+            # a coluna de dados tem a largura da capa, mas cabe ao menos os quatro botões
+            p.query_one(".info").styles.width = max(cols if tam else 0, 56) if largo else "1fr"
             if tam != p.tam_capa:
                 p.tam_capa = tam
                 if p.album:
@@ -1997,7 +2036,7 @@ class Discos(App):
         if pagina in self.w("#menu", Menu).bloqueados:
             return
         alvo = {
-            "assistir": "#t_lista" if self.origens.get("#t_lista") else "#b_importar_iso2",
+            "assistir": "#lista_videos" if self.videoteca else "#b_importar_iso2",
             "albuns": "#b_importar" if self.biblioteca_lida and not self.biblioteca else
                       "#painel_bib .faixas" if self.lay["lista_oculta"] else "#lista_albuns",
             "playlists": "#pl_faixas" if self.pl_faixas else None if self.pl_nome else "#b_pl_criar",
@@ -2445,9 +2484,9 @@ class Discos(App):
         elif tipo == "lendo":
             caixa.mostra("lendo", disco=True)
         elif tipo == "sem drive":
-            caixa.mostra("切 OFF")
+            caixa.mostra("切 OFF", led="off")
         elif tipo == "?":
-            caixa.mostra("…")
+            caixa.mostra("…", led="nada")
         else:
             caixa.mostra("入 ON")
 
@@ -2495,18 +2534,9 @@ class Discos(App):
         arquivos = [(f"{f.name}  ({gb(f.stat().st_size)})", str(f)) for f in isos]  # origens do MKV
         videos = sorted([*isos, *self.videos.glob("*.mkv")], key=lambda f: f.name.casefold())
         gravados = disco.gravados()
+        self.monta_videoteca(videos, gravados)
         dvd = [(f"DVD no drive: {self.info.get('rotulo') or 'sem rótulo'}", "drive")] \
             if self.info["tipo"] == "dvd" else []
-        na_lista = [(f"{f.name}  ({gb(f.stat().st_size)})", str(f)) for f in videos]
-        if self.origens.get("#t_lista") != na_lista:
-            self.origens["#t_lista"] = na_lista
-            lista = self.w("#t_lista", OptionList)
-            lista.clear_options()
-            lista.add_options([f"{GRAVADO if f.name in gravados else '  '}{escape(f.name)}   [dim]{gb(f.stat().st_size)}[/]"
-                               for f in videos])
-            lista.highlighted = 0 if videos else None
-            self.w("#vt_cheia").display = bool(videos)
-            self.w("#vt_vazia").display = not videos
         for id_, ops in (("#k_origem", arquivos + dvd),):
             if self.origens.get(id_) == ops:  # trocar as opções apagaria os títulos já lidos
                 continue
@@ -2519,6 +2549,69 @@ class Discos(App):
                 sel.value = antes
             elif valores:
                 sel.value = valores[0]
+
+    def monta_videoteca(self, videos, gravados):
+        """Os vídeos como os álbuns: um cartão por vídeo (título e ano tirados do nome do
+        arquivo, tipo e tamanho) e o painel com a capa, que se escolhe clicando nela."""
+        lista = []
+        for f in videos:
+            nome = f.stem if " " in f.stem else re.sub(r"[._]+", " ", f.stem)
+            m = re.search(r"\b(19|20)\d{2}\b", nome)
+            titulo = (nome[:m.start()].strip(" -([") if m else nome).strip() or nome
+            base = CAPAS / f"video-{disco.nome_seguro(f.stem)}"
+            capa = next((c for c in (f.with_suffix(".jpg"), f.with_suffix(".png"),
+                                     base.with_name(base.name + ".jpg"), base.with_name(base.name + ".png"))
+                         if c.exists()), None)
+            lista.append({"arq": str(f), "nome": f.name, "album": titulo, "ano": m.group(0) if m else "",
+                          "tipo": f.suffix[1:].upper(), "bytes": f.stat().st_size, "gravado": f.name in gravados,
+                          "capa": str(capa) if capa else None, "destino": str(base)})
+        chave = [(v["arq"], v["capa"], v["gravado"]) for v in lista]
+        if chave == getattr(self, "_videoteca_chave", None):
+            return
+        self._videoteca_chave = chave
+        atual = self.w("#painel_video", PainelVideo).video
+        self.videoteca = lista
+        textos = [((GRAVADO if v["gravado"] else "") + escape(v["album"]), v["ano"],
+                   f"{v['tipo']} · {gb(v['bytes'])}") for v in lista]
+        arqs = [v["arq"] for v in lista]
+        k = arqs.index(atual["arq"]) if atual and atual["arq"] in arqs else 0
+        self.w("#lista_videos", Colecao).mostra(textos, k)
+        vazia = not lista
+        self.w("#vt_vazia").display = vazia
+        self.w("#painel_video").display = self.w("#div_videos").display = not vazia
+        self.mostra_video(lista[k] if lista else None)
+        self.ajusta_layout()
+
+    def mostra_video(self, v):
+        painel = self.w("#painel_video", PainelVideo)
+        painel.video = v
+        if not v:
+            return
+        q = painel.query_one
+        q(".nome").update((GRAVADO if v["gravado"] else "") + escape(v["album"]))
+        q(".meta").update(" · ".join(filter(None, [v["ano"], v["tipo"], gb(v["bytes"])])))
+        q(".arquivo").update(escape(v["nome"]))
+        self.mostra_capa(q(Capa), v, self.tam_poster())
+
+    def tam_poster(self):
+        """Caixa da capa de um vídeo: em pé, 2:3, como um pôster (o DVD também é assim)."""
+        return (max(6, round(self.tam_dvd[0] * 2 / 3)), self.tam_dvd[1]) if self.tam_dvd else None
+
+    @on(Colecao.Destacado, "#lista_videos")
+    def video_destacado(self, e):
+        if 0 <= e.k < len(self.videoteca):
+            self.mostra_video(self.videoteca[e.k])
+
+    @on(Colecao.Escolhido, "#lista_videos")
+    def video_escolhido(self, e):
+        if 0 <= e.k < len(self.videoteca):
+            self.mostra_video(self.videoteca[e.k])
+            self.tocar()
+
+    @on(Colecao.Remover, "#lista_videos")
+    def video_a_remover(self, e):
+        if 0 <= e.k < len(self.videoteca):
+            self.remove_video(self.videoteca[e.k])
 
     # ---------- biblioteca ----------
 
@@ -2610,13 +2703,18 @@ class Discos(App):
             self.importado = str(copias[0][1].parent)  # o álbum novo já aparece escolhido
         self.call_from_thread(self.le_biblioteca)
 
-    @on(Colecao.Destacado)
+    @on(Colecao.Remover, "#lista_albuns")
+    def album_a_remover(self, e):
+        if 0 <= e.k < len(self.biblioteca):
+            self.remove_album(self.biblioteca[e.k])
+
+    @on(Colecao.Destacado, "#lista_albuns")
     def album_destacado(self, e):
         painel = self.w("#painel_bib", PainelAlbum)
         if 0 <= e.k < len(self.biblioteca) and self.biblioteca[e.k] is not painel.album:
             self.mostra_album(painel, self.biblioteca[e.k])
 
-    @on(Colecao.Escolhido)
+    @on(Colecao.Escolhido, "#lista_albuns")
     def entra_album(self, e):
         if 0 <= e.k < len(self.biblioteca):
             if self.biblioteca[e.k] is not self.w("#painel_bib", PainelAlbum).album:
@@ -2817,6 +2915,9 @@ class Discos(App):
                 self.mostra_capa(p.query_one(".capa", Capa), alvo, p.tam_capa)
         if self.dvd is alvo:
             self.mostra_capa(self.w("#dvd_capa", Capa), alvo, self.tam_dvd)
+        pv = self.w("#painel_video", PainelVideo)
+        if pv.video is alvo:
+            self.mostra_capa(pv.query_one(Capa), alvo, self.tam_poster())
 
     def sincroniza_capa(self):
         """Diz à janela onde está a capa visível (ou que não há), só quando muda."""
@@ -2926,7 +3027,7 @@ class Discos(App):
                 self.notify(f"erro: {escape(e.strerror or e)}", severity="error")
                 return
             # vale para todos que usam esta capa (o CD no drive e o mesmo álbum na biblioteca)
-            for a in [self.album_cd, self.dvd, *self.biblioteca]:
+            for a in [self.album_cd, self.dvd, *self.biblioteca, *self.videoteca]:
                 if a and a.get("destino") == alvo["destino"]:
                     a["capa"] = str(novo)
                     self.redesenha_capas(a)
@@ -3776,12 +3877,13 @@ class Discos(App):
         self.push_screen(Confirma(f"remover {escape(alb['album'])}? os arquivos vão para a lixeira.", "remover"), resp)
 
     @on(Button.Pressed, "#b_remover_video")
-    def action_remove_video(self):
-        k = self.w("#t_lista", OptionList).highlighted
-        videos = self.origens.get("#t_lista") or []
-        if k is None or k >= len(videos):
+    def _botao_remove_video(self):
+        self.remove_video(self.w("#painel_video", PainelVideo).video)
+
+    def remove_video(self, v):
+        if not v:
             return
-        arq = Path(videos[k][1])
+        arq = Path(v["arq"])
 
         def resp(sim):
             if not sim:
@@ -3795,13 +3897,11 @@ class Discos(App):
         self.push_screen(Confirma(f"remover {escape(arq.name)}? o arquivo vai para a lixeira.", "remover"), resp)
 
     @on(Button.Pressed, "#b_tocar")
-    @on(OptionList.OptionSelected, "#t_lista")
     def tocar(self):
-        k = self.w("#t_lista", OptionList).highlighted
-        isos = self.origens.get("#t_lista") or []
-        if k is None or k >= len(isos):
+        video = self.w("#painel_video", PainelVideo).video
+        if not video:
             return
-        v = isos[k][1]
+        v = video["arq"]
         subprocess.run([DISCO, "tocar-dvd", v], stdin=subprocess.DEVNULL, capture_output=True)
         self.notify("abrindo no VLC...")
 
