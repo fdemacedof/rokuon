@@ -1,3 +1,76 @@
+rokuon (1.0) unstable; urgency=medium
+
+  * O player abre dentro do layout, no lugar das páginas e com o menu
+    recolhido (Esc devolve tudo), em vez de numa tela separada.
+  * Player: botões |◀ ❚❚ ▶|, clique na barra de tempo para pular, créditos
+    da faixa (MusicBrainz), a fila inteira (Enter vai para a faixa) e
+    "Tocando agora" no menu.
+  * Visualizações, trocadas com v: barras do áudio em degradê de cor, o
+    disco do ROKUON girando ou nenhuma.
+  * A lista de álbuns se recolhe sozinha dentro de um álbum e volta ao
+    sair dele.
+  * Na janela, sem a linha repetida com o nome do app sob a barra de título.
+  * O menu não quebra mais as linhas quando fica estreito.
+  * Corrige o fechamento com a janela estreita no player.
+  * Coleção em cartões: cada disco numa caixinha fina, com o título em
+    negrito, o autor e o resto mais fraco; uma linha de espaço entre eles.
+  * Fonte retrô na janela: Glass TTY VT220 por padrão, IBM 3270 ou a do
+    sistema em Configurações → Fonte (depende de fonts-glasstty e
+    fonts-3270).
+  * Revisão dos textos: Biblioteca vira Catálogo e ISOs e vídeos vira
+    Videoteca; verbo único "gravar"; nada em primeira pessoa; erros como
+    "Erro: ..."; sem os parágrafos explicativos no topo das páginas.
+  * "↑ Importar álbum" no menu Catálogo: copia a pasta de um álbum em FLAC,
+    com os nomes tirados das tags (Músicas/<artista>/<álbum> (<ano>)/
+    07 - <título>.flac) e a capa embutida quando a pasta não tem uma.
+  * Ficha técnica mais ampla: álbuns sem id do MusicBrainz (importados) são
+    achados pelo artista e pelo nome; créditos que faltam vêm de outras
+    edições do mesmo álbum e de outras gravações da mesma música; as tags
+    dos FLACs (COMPOSER, LYRICIST, LABEL...) entram na ficha e no player.
+  * Setas andam pela tela inteira (menu, coleção, capa, botões, listas,
+    campos); nas listas, ↑ na primeira linha e ↓ na última saem para o
+    vizinho. Avançar e voltar 10 s passa para shift+← →. A caixinha do
+    drive é clicável; a capa recebe foco e enter.
+  * Sair não espera mais uma busca de ficha em andamento.
+  * Tema padrão Mainframe, com o fundo um pouco cinza (#151515); temas
+    prontos valem pela definição atual.
+  * Menu do Catálogo em árvore: cada ação recuada embaixo da sua coisa
+    (Álbuns › Importar álbum, Videoteca › Importar ISO, Playlists › cada
+    playlist e Nova playlist); Playlists aparece mesmo sem nenhuma.
+  * Bordas e divisórias grossas (┏━┓, ┃) em todas as caixas.
+  * Tela de abertura com a arte do ROKUON nas cores do tema, a versão e a
+    autoria (フェリペ・フェレイラ); some sozinha ou com qualquer tecla.
+  * Interface em minúsculas (menos títulos, nomes próprios e siglas); menu
+    com nomes curtos ("importar", "criar"); "importar" de álbuns pergunta
+    se a origem é uma pasta ou uma ISO; a borda do menu também arrasta.
+  * Remover álbuns (botão no álbum ou Del no cartão), vídeos da Videoteca
+    (botão ou Del) e playlists (botão ou Del no menu): os arquivos vão para
+    a lixeira, com confirmação.
+  * "↑ Importar ISO" (em Álbuns): importa os FLACs de dentro de uma ISO de
+    disco de dados (comando importa-musica, lê a ISO com o osirrox).
+  * Videoteca aceita MKV: importar ("↑ Importar ISO/MKV"), listar e assistir.
+  * ● marca os álbuns e ISOs gravados com o ROKUON (as faixas novas levam
+    ENCODED-BY=ROKUON; as ISOs ficam registradas em gravados.json).
+  * Menu, coleção e capa crescem com a janela; o menu fica da largura do
+    item mais longo.
+  * Videoteca no Catálogo; "↑ Importar ISO" (no menu e na Videoteca) copia
+    uma ISO para a pasta de vídeos (comando importa-iso), com progresso.
+  * Catálogo vazio com "↑ importar" (copia uma pasta de FLACs); playlists
+    vazias com "+ criar"; temas, playlists e faixas com "Remover".
+  * Caixinha do drive embaixo do menu (入 ON, 切 OFF ou o título rolando);
+    CD → FLAC e Disco → ISO bloqueados sem o disco certo.
+  * DVD com [ ▶ ] e [ ↓ gravar ] (ISO, MKV ou ISO + MKV); Videoteca em lista.
+  * Player com visor de videocassete (▶ 再生, ▮▮ 一時停止) e teclas
+    [ ◀◀ ] [ ▶ ] [ ▮▮ ] [ ■ ] [ ▶▶ ]; fila com もうすぐ e 再生中; faixa tocando com
+    scan de TV antiga; barra de baixo com nome e compositor em letreiro.
+  * Tela de CRT na janela inteira (linhas de varredura e faixa de luz).
+  * Cores: Temas, muito mais cores, "# hex" e "+ salvar tema atual".
+  * Painel de tarefa com n/total e o tempo restante de cada barra.
+  * Ajuda reescrita como manual no estilo dos detonados antigos.
+  * Símbolos que a Glass TTY não tem vêm da DejaVu Sans Mono.
+
+ -- felipe_ferreira <8518620+fdemacedof@users.noreply.github.com>  Sat, 05 Dec 2026 03:00:00 -0300
+
 rokuon (0.8) UNRELEASED; urgency=medium
 
   * O aviso do drive só aparece ao tentar ler um CD ou DVD; sem drive, o

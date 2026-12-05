@@ -1,4 +1,4 @@
-.TH DISCO 1 "dezembro de 2026" "rokuon 0.8" "Comandos do usuário"
+.TH DISCO 1 "dezembro de 2026" "rokuon 1.0" "Comandos do usuário"
 .SH NOME
 disco, rokuon \- toca, extrai e copia CDs e DVDs pelo terminal
 .SH SINOPSE
@@ -14,18 +14,20 @@ Quando um álbum, CD ou DVD não tem capa, clique na caixa vazia (ou aperte C) p
 escolher uma imagem JPEG ou PNG. A de um álbum extraído vai para a pasta dele; a de
 um CD ou DVD fica em ~/.cache/rokuon/capas e é usada quando o CD for extraído.
 .PP
-O menu da interface tem quatro grupos: Reproduzir (o disco no drive e as ISOs;
-com um CD ou DVD no drive o programa já abre aqui; sem disco, abre na
-Biblioteca), Biblioteca (álbuns e playlists), Ferramentas (extrair, copiar,
-converter) e Configurações (cores). O drive só é mencionado quando se tenta usá-lo.
+O menu da interface tem quatro grupos: Reproduzir (o disco no drive;
+com um CD ou DVD no drive o programa já abre aqui; sem disco, abre no
+Catálogo), Catálogo (álbuns, videoteca e playlists), Ferramentas (gravar,
+converter) e Configurações (cores e fonte). O drive aparece numa caixinha embaixo do
+menu: 入 ON, 切 OFF ou o título do disco.
 .PP
 Arrastar as divisórias muda a largura do menu, da lista de álbuns e da capa;
 arrastar até o fim, ou dar um clique duplo na divisória, recolhe o painel.
 F2, F3 e F4 recolhem ou abrem o menu, a lista e a capa. Fica salvo.
 .PP
-Ao tocar algo, abre a tela de reprodução: capa grande, a faixa, o tempo, barras
-com as frequências do áudio e as próximas faixas. Esc volta; t (ou clicar na faixa
-tocando, embaixo) abre de novo.
+Ao tocar algo, o menu se recolhe e o player ocupa o lugar das páginas: capa grande,
+a faixa, controles, créditos, a visualização (v troca: barras do áudio, o disco do
+ROKUON girando ou nenhuma) e a fila inteira. Esc volta; t, "Tocando agora" no menu
+ou clicar na faixa tocando, embaixo, abrem de novo.
 .PP
 Na interface, a página Álbuns mostra os FLACs da pasta de músicas e o CD que
 estiver no drive, com capa, ano e, quando o MusicBrainz tiver, a ficha técnica.
@@ -35,6 +37,9 @@ faixa avulsa. O modo aleatório existe só nas playlists.
 O drive padrão é \fB/dev/sr0\fR. O MakeMKV, usado para MKV sem perda, não vem
 nos repositórios: instale-o pelo Flatpak com
 \fBflatpak install \-\-user flathub com.makemkv.MakeMKV\fR.
+.PP
+A janela usa a fonte Glass TTY VT220; Configurações → Fonte troca para IBM 3270
+ou para a monoespaçada do sistema. Rodando no terminal, vale a fonte do terminal.
 .SH COMANDOS
 .TP
 .B tui
@@ -75,6 +80,9 @@ Abre o DVD, uma ISO ou um vídeo no VLC.
 .B iso [\fInome\fR]
 Copia o disco para uma ISO. Opções: \fB\-r\fR modo resgate (ddrescue),
 \fB\-p\fR pasta, \fB\-e\fR ejeta no fim.
+.TP
+.B importa-iso \fIarquivo\fR
+Copia uma ISO para a pasta de vídeos, onde ela entra na videoteca.
 .TP
 .B titulos [\fIiso\fR]
 Lista os títulos do DVD ou de uma ISO. Usa o MakeMKV.

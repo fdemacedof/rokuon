@@ -14,6 +14,7 @@ import subprocess
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -55,6 +56,7 @@ class Progresso:
 
     def __init__(self, total):
         self.total, self.ini, self.ultimo, self.item = total, time.monotonic(), 0, ""
+        self.n, self.de, self.ini_item, self._item = 0, 0, self.ini, None  # etapa n de `de`
 
     def mostra(self, feito, frac_item=None, forca=False):
         agora = time.monotonic()
@@ -64,8 +66,14 @@ class Progresso:
         f = min(max(feito / self.total, 0), 1) if self.total else 0
         seg = agora - self.ini
         resta = seg * (1 - f) / f if f > 0.01 else None
+        if self.item != self._item:  # etapa nova: o tempo dela começa a contar agora
+            self._item, self.ini_item = self.item, agora
+        resta_item = None
+        if frac_item and frac_item > 0.01:
+            resta_item = (agora - self.ini_item) * (1 - frac_item) / frac_item
         if JSON:
-            evento("prog", frac=f, item=self.item, frac_item=frac_item, resta=resta, seg=seg)
+            evento("prog", frac=f, item=self.item, frac_item=frac_item, resta=resta, seg=seg,
+                   resta_item=resta_item, n=self.n, de=self.de)
         elif sys.stdout.isatty():
             larg = 28
             cheio = int(f * larg)
@@ -121,7 +129,7 @@ def exige_disco():
             break
         time.sleep(1)
     if estado == 0:
-        raise Erro(f"não consegui abrir {DEV}. O drive está plugado?")
+            raise Erro(f"drive não detectado ({DEV}).")
     if estado == 2:
         raise Erro("a bandeja está aberta.")
     if estado != 4:
@@ -196,7 +204,7 @@ def cmd_tocar_dvd(a):
     if a.arquivo:
         alvo = Path(a.arquivo).resolve()
         if not alvo.exists():
-            raise Erro(f"não achei {alvo}")
+            raise Erro(f"{alvo} não existe.")
         uri = str(alvo) if alvo.suffix.lower() != ".iso" else f"dvd://{alvo}"
     else:
         exige_dvd(exige_disco())
@@ -256,7 +264,7 @@ def le_indice(Gst):
                 achado[k] = v
     roda(Gst, f"cdparanoiasrc device={DEV} track=1 num-buffers=1 ! fakesink", ao_receber_tags=tags)
     if len(achado) < 2:
-        raise Erro("não consegui ler o índice do CD.")
+        raise Erro("índice do CD ilegível.")
     return achado["musicbrainz-discid"], duracoes(achado["musicbrainz-discid-full"])
 
 
@@ -330,7 +338,7 @@ def pergunta(texto, padrao):
 
 
 def album_manual(discid, durs):
-    avisa("Não achei o disco no MusicBrainz.")
+    avisa("Disco não encontrado no MusicBrainz.")
     return {"id": None, "artista": pergunta("Artista", "Artista desconhecido"),
             "album": pergunta("Álbum", f"CD {discid[:8]}"), "data": "", "disco": 1,
             "discos": 1, "faixas": {n: (f"Faixa {n}", "") for n in durs}}
@@ -413,6 +421,7 @@ def grava_faixa(Gst, fonte, destino, alb, n, total, ao_andar=None):
         poe(Gst.TAG_ARTIST, artista or alb["artista"])
         poe(Gst.TAG_ALBUM_ARTIST, alb["artista"])
         poe(Gst.TAG_ALBUM, alb["album"])
+        poe(Gst.TAG_ENCODED_BY, "ROKUON")  # o catálogo marca com ● o que foi gravado aqui
         if re.match(r"\d{4}", alb["data"]):
             poe(Gst.TAG_DATE_TIME, Gst.DateTime.new_y(int(alb["data"][:4])))
         # a interface acha a ficha técnica por aqui (tag registrada pela libgsttag do flacenc)
@@ -504,13 +513,14 @@ def cmd_rip_cd(a):
     capa_guardada(alb, discid, pasta)
 
     prog, feito, falhas = Progresso(sum(durs.values())), 0, []
-    for n, esperado in durs.items():
+    prog.de = len(durs)
+    for prog.n, (n, esperado) in enumerate(durs.items(), 1):
         titulo = alb["faixas"].get(n, (f"Faixa {n}", ""))[0]
         pre = f"{alb['disco']}-" if alb["discos"] > 1 else ""
         arq = pasta / f"{pre}{n:02d} - {nome_seguro(titulo)}.flac"
         prog.item = f"{n:02d} {titulo}"
         if arq.exists():
-            avisa(f"  {n:02d} {titulo}: já existe, pulei")
+            avisa(f"  {n:02d} {titulo}: já existe, pulada")
             feito += esperado
             prog.mostra(feito, 1.0, forca=True)
             continue
@@ -564,14 +574,121 @@ def abre_flac(arq):
                 for _ in range(qtd):
                     t = int.from_bytes(d[p:p + 4], "little")
                     k, _, v = d[p + 4:p + 4 + t].decode("utf-8", "replace").partition("=")
-                    tags.setdefault(k.upper(), v)
+                    k = k.upper()
+                    if k not in tags:
+                        tags[k] = v
+                    elif v and v not in tags[k].split(", "):
+                        tags[k] += f", {v}"
                     p += 4 + t
     return tags, dur
+
+
+def capa_embutida(arq):
+    """A capa guardada dentro do FLAC (bloco PICTURE): (bytes, extensão) ou None. Prefere a frente."""
+    achada = None
+    with open(arq, "rb") as f:
+        if f.read(4) != b"fLaC":
+            return None
+        ultimo = False
+        while not ultimo:
+            cab = f.read(4)
+            if len(cab) < 4:
+                break
+            ultimo, tipo, n = cab[0] & 0x80, cab[0] & 0x7F, int.from_bytes(cab[1:], "big")
+            if tipo != 6:
+                f.seek(n, 1)
+                continue
+            d = f.read(n)
+            papel = int.from_bytes(d[:4], "big")  # 3 = capa (frente)
+            p = 4
+            tam = int.from_bytes(d[p:p + 4], "big")
+            mime = d[p + 4:p + 4 + tam].decode("ascii", "replace")
+            p += 4 + tam
+            p += 4 + int.from_bytes(d[p:p + 4], "big")  # descrição
+            p += 16  # largura, altura, profundidade, cores
+            tam = int.from_bytes(d[p:p + 4], "big")
+            dados = d[p + 4:p + 4 + tam]
+            ext = ".png" if "png" in mime else ".jpg"
+            if papel == 3:
+                return dados, ext
+            achada = achada or (dados, ext)
+    return achada
+
+
+def plano_importacao(origem, musicas):
+    """Para onde vai cada arquivo ao importar `origem` (um álbum, ou uma pasta com vários).
+    Usa as tags quando existem: Músicas/<artista>/<álbum> (<ano>)/<nn> - <título>.flac, como os
+    CDs gravados; sem tags, mantém os nomes originais. Devolve [(origem, destino)] dos FLACs e
+    capas, mais [(bytes, destino)] das capas embutidas nos FLACs de álbuns sem capa na pasta."""
+    capas = ("cover.jpg", "cover.png", "folder.jpg", "folder.png", "front.jpg", "front.png")
+    copias, embutidas = [], []
+    for pasta, _, arquivos in os.walk(origem):
+        pasta = Path(pasta)
+        flacs = sorted(a for a in arquivos if a.lower().endswith(".flac") and not a.startswith("."))
+        if not flacs:
+            continue
+        lidas = []
+        for nome in flacs:
+            try:
+                tags, _ = abre_flac(pasta / nome)
+            except (OSError, ValueError, IndexError):
+                tags = {}
+            lidas.append((nome, tags))
+        t0 = next((t for _, t in lidas if t.get("ALBUM")), {})
+        artista = t0.get("ALBUMARTIST") or t0.get("ARTIST")
+        if t0.get("ALBUM") and artista:
+            ano = t0.get("DATE", "")[:4]
+            if not re.fullmatch(r"\d{4}", ano):  # sem DATE: o ano que vier no nome da pasta, "(1984)"
+                m = re.search(r"\((\d{4})\)", pasta.name)
+                ano = m[1] if m else ""
+            destino = Path(musicas) / nome_seguro(artista) / (
+                nome_seguro(t0["ALBUM"]) + (f" ({ano})" if re.fullmatch(r"\d{4}", ano) else ""))
+        else:
+            destino = Path(musicas) / origem.name / pasta.relative_to(origem)
+        discos = {numero(t.get("DISCNUMBER"), 1) for _, t in lidas}
+        usados = set()
+        for nome, tags in lidas:
+            n = numero(tags.get("TRACKNUMBER"))
+            novo = nome
+            if tags.get("TITLE") and n:
+                pre = f"{numero(tags.get('DISCNUMBER'), 1)}-" if len(discos) > 1 else ""
+                novo = f"{pre}{n:02d} - {nome_seguro(tags['TITLE'])}.flac"
+            if novo in usados:
+                novo = nome
+            usados.add(novo)
+            copias.append((pasta / nome, destino / novo))
+        tem_capa = [a for a in arquivos if a.lower() in capas]
+        copias += [(pasta / a, destino / a) for a in tem_capa]
+        if not tem_capa:
+            for nome, _ in lidas:
+                try:
+                    achada = capa_embutida(pasta / nome)
+                except OSError:
+                    achada = None
+                if achada:
+                    embutidas.append((achada[0], destino / f"cover{achada[1]}"))
+                    break
+    return copias, embutidas
 
 
 def numero(texto, padrao=0):
     m = re.match(r"\d+", texto or "")
     return int(m[0]) if m else padrao
+
+
+TAGS_CREDITO = [("COMPOSER", "Composição"), ("LYRICIST", "Letra"), ("WRITER", "Autoria"),
+                ("ARRANGER", "Arranjo"), ("CONDUCTOR", "Regência"), ("ORCHESTRA", "Orquestra"),
+                ("ENSEMBLE", "Orquestra"), ("PERFORMER", "Intérprete"), ("PRODUCER", "Produção"),
+                ("ENGINEER", "Engenharia de som"), ("MIXER", "Mixagem"), ("REMIXER", "Remix")]
+
+
+def creditos_tags(tags):
+    """Créditos que vêm nas tags do próprio FLAC: [[papel, nomes]]."""
+    saida = []
+    for tag, papel in TAGS_CREDITO:
+        if tags.get(tag) and not any(p == papel for p, _ in saida):
+            saida.append([papel, tags[tag]])
+    return saida
 
 
 def biblioteca(raiz=None):
@@ -596,6 +713,7 @@ def biblioteca(raiz=None):
                 "disco": numero(tags.get("DISCNUMBER"), 1),
                 "titulo": tags.get("TITLE") or Path(nome).stem,
                 "artista": tags.get("ARTIST", ""),
+                "cred": creditos_tags(tags),
             })
         if not faixas:
             continue
@@ -612,6 +730,11 @@ def biblioteca(raiz=None):
             "album": tags0.get("ALBUM") or re.sub(r"\s*\(\d{4}\)\s*$", "", pasta.name),
             "ano": ano, "capa": str(capa) if capa else None,
             "mbid": tags0.get("MUSICBRAINZ_ALBUMID"), "discid": tags0.get("MUSICBRAINZ_DISCID"),
+            "selo": tags0.get("LABEL") or tags0.get("ORGANIZATION") or tags0.get("PUBLISHER", ""),
+            # gravado com o ROKUON: a marca ENCODED-BY ou, nos discos antigos, os dois disc IDs que
+            # o "↓ gravar" sempre deixou (rips de outros programas não costumam ter os dois)
+            "gravado": tags0.get("ENCODED-BY") == "ROKUON" or bool(tags0.get("DISCID") and tags0.get("MUSICBRAINZ_DISCID")),
+            "catalogo": tags0.get("CATALOGNUMBER", ""),
             "faixas": faixas,
         })
     saida.sort(key=lambda a: (a["artista"].casefold(), a["ano"] or "9999", a["album"].casefold()))
@@ -746,19 +869,129 @@ def monta_ficha(rel, discid=None):
             "tem": bool(geral or faixas or selos)}
 
 
-def ficha(mbid=None, discid=None, album=""):
-    """Ficha técnica da edição (pelo id do MusicBrainz ou pelo disc ID), guardada em cache."""
-    chave = mbid or discid
+FICHA_VERSAO = 2  # fichas guardadas antes da busca ampla são refeitas
+INC_RELS = ("artist-credits+labels+recordings+release-groups+artist-rels+recording-rels"
+            "+recording-level-rels+work-rels+work-level-rels")
+
+
+def busca_release(artista, album, faixas=0, ano=""):
+    """Edição no MusicBrainz pelo nome, para álbuns sem id (importados): a de mesmo número de
+    faixas e mesmo ano, entre as que o MusicBrainz acha parecidas. None se nenhuma convence."""
+    limpa = lambda s: s.replace('"', " ").replace("\\", " ")
+    q = f'release:"{limpa(album)}" AND artist:"{limpa(artista)}"'
+    d = pede_mb("release/?query=" + urllib.parse.quote(q) + "&limit=15&fmt=json")
+    melhor, nota = None, 0
+    for r in (d or {}).get("releases", []):
+        n = r.get("score", 0)
+        if n < 60:
+            continue
+        total = r.get("track-count") or sum(m.get("track-count", 0) for m in r.get("media", []))
+        n += 30 if faixas and total == faixas else 0
+        n += 10 if ano and r.get("date", "")[:4] == ano else 0
+        n += 10 if r.get("title", "").casefold() == album.casefold() else 0
+        if n > nota:
+            melhor, nota = r, n
+    return melhor["id"] if melhor else None
+
+
+def amplia_ficha(d, rel):
+    """Créditos que faltam nesta edição, tirados de até três outras edições do mesmo álbum
+    (muitas edições no MusicBrainz têm os créditos só numa delas)."""
+    total = sum(len(m.get("tracks", [])) for m in rel.get("media", []))
+    com = {f["n"] for f in d["faixas"]}
+    rg = rel.get("release-group", {}).get("id")
+    if not rg or (len(com) >= total and d["geral"]):
+        return d
+    time.sleep(1)
+    lista = pede_mb(f"release?release-group={rg}&inc=media&limit=25&fmt=json") or {}
+    outras = [r for r in lista.get("releases", []) if r.get("id") != rel.get("id")
+              and sum(m.get("track-count", 0) for m in r.get("media", [])) == total]
+    por_n = {f["n"]: f for f in d["faixas"]}
+    for r in outras[:3]:
+        time.sleep(1)
+        outra = pede_mb(f"release/{r['id']}?inc={INC_RELS}&fmt=json")
+        if not outra:
+            continue
+        o = monta_ficha(outra)
+        for p, v in o["geral"]:
+            if not any(p == q for q, _ in d["geral"]):
+                d["geral"].append([p, v])
+        for f in o["faixas"]:
+            atual = por_n.setdefault(f["n"], {"n": f["n"], "titulo": f["titulo"], "creditos": []})
+            for p, v in f["creditos"]:
+                if not any(p == q for q, _ in atual["creditos"]):
+                    atual["creditos"].append([p, v])
+        if len([f for f in por_n.values() if f["creditos"]]) >= total:
+            break
+    d["faixas"] = sorted((f for f in por_n.values() if f["creditos"]), key=lambda f: f["n"])
+    d["tem"] = d["tem"] or bool(d["geral"] or d["faixas"])
+    return d
+
+
+AUTORAIS = {"Composição", "Autoria", "Letra"}
+
+
+def completa_obras(d, rel, artista, limite=25):
+    """Para faixas ainda sem compositor: outras gravações da mesma música, do mesmo artista,
+    costumam estar ligadas à obra, e a obra aos compositores. No máximo `limite` consultas."""
+    por_n = {f["n"]: f for f in d["faixas"]}
+    varios = len(rel.get("media", [])) > 1
+    gastas = 0
+    for m in rel.get("media", []):
+        for tr in m.get("tracks", []):
+            n = f"{m.get('position', 1)}-{tr['position']:02d}" if varios else f"{tr['position']:02d}"
+            atual = por_n.get(n)
+            if atual and any(p in AUTORAIS for p, _ in atual["creditos"]):
+                continue
+            titulo = tr.get("title", "")
+            if not titulo or gastas >= limite:
+                continue
+            limpa = lambda s: s.replace('"', " ").replace("\\", " ")
+            q = f'recording:"{limpa(titulo)}" AND artist:"{limpa(artista)}"'
+            time.sleep(1)
+            gastas += 1
+            achadas = (pede_mb("recording/?query=" + urllib.parse.quote(q) + "&limit=6&fmt=json") or {})
+            proprias = tr.get("recording", {}).get("id")
+            outras = [r for r in achadas.get("recordings", []) if r.get("score", 0) >= 90
+                      and r.get("id") != proprias][:2]
+            for r in outras:
+                if gastas >= limite:
+                    break
+                time.sleep(1)
+                gastas += 1
+                g = pede_mb(f"recording/{r['id']}?inc=work-rels+work-level-rels&fmt=json") or {}
+                cred = {}
+                for ob in g.get("relations", []):
+                    if ob.get("target-type") == "work":
+                        junta_creditos(ob.get("work", {}).get("relations", []), cred)
+                pares = [[p, v] for p, v in em_ordem(cred) if p in AUTORAIS]
+                if pares:
+                    atual = por_n.setdefault(n, {"n": n, "titulo": titulo, "creditos": []})
+                    atual["creditos"] = pares + [c for c in atual["creditos"] if c[0] not in AUTORAIS]
+                    break
+    d["faixas"] = sorted((f for f in por_n.values() if f["creditos"]), key=lambda f: f["n"])
+    d["tem"] = d["tem"] or bool(d["faixas"])
+    return d
+
+
+def ficha(mbid=None, discid=None, album="", artista="", faixas=0, ano=""):
+    """Ficha técnica da edição, guardada em cache: pelo id do MusicBrainz, pelo disc ID ou, sem
+    nenhum dos dois (álbum importado), buscando pelo artista e pelo nome do álbum."""
+    chave = mbid or discid or (f"busca-{artista}-{album}" if artista and album else None)
     if not chave:
         return {"tem": False}
     arq = CACHE / "fichas" / f"{nome_seguro(chave)}.json"
     try:
         d = json.loads(arq.read_text())
-        if d.get("tem") or time.time() - d.get("quando", 0) < 7 * 86400:
+        if d.get("v") == FICHA_VERSAO and (d.get("tem") or time.time() - d.get("quando", 0) < 7 * 86400):
             return d
     except (OSError, ValueError):
         pass
-    if not mbid:
+    if not mbid and not discid:
+        mbid = busca_release(artista, album, faixas, ano)
+        if mbid:
+            time.sleep(1)
+    if not mbid and discid:
         eds = consulta_mb(discid)
         if eds is None:
             return {"tem": False, "falhou": True}
@@ -767,22 +1000,24 @@ def ficha(mbid=None, discid=None, album=""):
         time.sleep(1)  # o MusicBrainz pede no máximo uma consulta por segundo
     rel = {}
     if mbid:
-        rel = pede_mb(f"release/{mbid}?inc=artist-credits+labels+recordings+release-groups"
-                      "+artist-rels+recording-rels+recording-level-rels+work-rels"
-                      "+work-level-rels&fmt=json")
+        rel = pede_mb(f"release/{mbid}?inc={INC_RELS}&fmt=json")
         if rel is None:
             return {"tem": False, "falhou": True}
-    d = monta_ficha(rel, discid) if rel else {"tem": False}
-    d["quando"] = time.time()
+    d = {"tem": False}
+    if rel:
+        d = amplia_ficha(monta_ficha(rel, discid), rel)
+        if not any(p in AUTORAIS for p, _ in d["geral"]):  # o disco inteiro já tem autor: basta
+            d = completa_obras(d, rel, artista or creditos(rel))
+    d["quando"], d["v"] = time.time(), FICHA_VERSAO
     arq.parent.mkdir(parents=True, exist_ok=True)
     arq.write_text(json.dumps(d, ensure_ascii=False))
     return d
 
 
 def cmd_ficha(a):
-    if not (a.mbid or a.discid):
-        raise Erro("informe --mbid ou --discid.")
-    d = ficha(a.mbid, a.discid, a.album or "")
+    if not (a.mbid or a.discid or (a.artista and a.album)):
+        raise Erro("informe --mbid, --discid ou --artista e --album.")
+    d = ficha(a.mbid, a.discid, a.album or "", a.artista or "", a.faixas or 0, a.ano or "")
     if JSON:
         evento("ficha", **d)
         return
@@ -826,10 +1061,14 @@ def _duas_cores(px):
 
 
 def desenha_capa(arq, larg, alt, modo="sextantes"):
-    """Capa em caracteres de bloco: [[caractere, frente, fundo], ...] por linha.
+    from PIL import Image
+    return desenha_imagem(Image.open(arq).convert("RGB"), larg, alt, modo)
+
+
+def desenha_imagem(img, larg, alt, modo="sextantes"):
+    """Imagem em caracteres de bloco: [[caractere, frente, fundo], ...] por linha.
     Sextantes: cada célula vira 2x3 sub-pixels com as duas cores que melhor a representam."""
     from PIL import Image
-    img = Image.open(arq).convert("RGB")
     # sem recorte: a interface já reserva uma caixa na proporção da imagem (CD, vinil, DVD)
     sx, sy = (2, 3) if modo == "sextantes" else (1, 2)
     img = img.resize((larg * sx, alt * sy), Image.LANCZOS)
@@ -869,10 +1108,31 @@ def grupos_espectro(bandas, taxa, n=ESP_FAIXAS, f0=50, f1=16000):
     return saida
 
 
+def quadros_logo(svg, larg, alt, fundo, n=24, modo="sextantes"):
+    """O disco do ROKUON girando, em n quadros de blocos (a visualização no terminal)."""
+    import gi
+    gi.require_version("GdkPixbuf", "2.0")
+    from gi.repository import GdkPixbuf
+    from PIL import Image
+    sx, sy = (2, 3) if modo == "sextantes" else (1, 2)
+    lado = max(larg * sx, alt * sy) * 4  # desenha grande e reduz: bordas mais limpas
+    pb = GdkPixbuf.Pixbuf.new_from_file_at_scale(svg, lado, lado, True)
+    tipo = "RGBA" if pb.get_has_alpha() else "RGB"
+    img = Image.frombuffer(tipo, (pb.get_width(), pb.get_height()), pb.get_pixels(), "raw", tipo,
+                           pb.get_rowstride(), 1).convert("RGBA")
+    quadros = []
+    for k in range(n):
+        girada = img.rotate(-360 * k / n, resample=Image.BICUBIC)
+        base = Image.new("RGB", girada.size, fundo)
+        base.paste(girada, mask=girada.split()[3])
+        quadros.append(desenha_imagem(base, larg, alt, modo))
+    return quadros
+
+
 def cmd_motor(a):
     """Toca áudio e decodifica capas para a interface. Lê um comando JSON por linha no stdin:
     toca {uri, prox, n}, prox {uri}, pausa, busca {seg}, para, capa {id, arq, larg, alt},
-    espectro {liga}.
+    espectro {liga}, logo {id, svg, larg, alt, fundo}.
     Escreve eventos: pos, trocou (passou sozinho para a próxima), fim, erro, capa e, com o
     espectro ligado, esp {v}: o nível de cada faixa de frequência, de 0 a 1, dos graves aos agudos."""
     import ctypes
@@ -993,6 +1253,13 @@ def cmd_motor(a):
                 estado["prox"], estado["trocando"] = None, False
         elif acao == "capa":
             capa(c)
+        elif acao == "logo":
+            try:
+                q = quadros_logo(c["svg"], c["larg"], c["alt"], c.get("fundo", "#121212"),
+                                 modo=c.get("modo", "sextantes"))
+            except Exception:  # sem o loader de SVG, sem PIL...: fica sem o logo, sem derrubar o tocador
+                q = None
+            evento("logo", id=c.get("id"), quadros=q)
         elif acao == "espectro" and espectro is not None:
             espectro.set_property("post-messages", bool(c.get("liga")))
 
@@ -1117,7 +1384,92 @@ def cmd_iso(a):
     avisa(f"{total/1e9:.2f} GB -> {destino}")
     copia(DEV, parcial, total, a.resgate)
     parcial.rename(destino)
+    registra_gravado(destino)
     termina("ISO criada, tamanho conferido.", destino, a.ejetar)
+
+
+def gravados():
+    """Nomes das ISOs (e MKVs) gravados com o ROKUON: a videoteca marca com ●."""
+    try:
+        return set(json.loads((DADOS / "gravados.json").read_text()))
+    except (OSError, ValueError):
+        return set()
+
+
+def registra_gravado(arq):
+    nomes = gravados() | {Path(arq).name}
+    try:
+        DADOS.mkdir(parents=True, exist_ok=True)
+        (DADOS / "gravados.json").write_text(json.dumps(sorted(nomes), ensure_ascii=False))
+    except OSError:
+        pass
+
+
+def cmd_importa_iso(a):
+    """Copia uma ISO ou um MKV para a pasta de vídeos: entra na videoteca."""
+    origem = Path(a.arquivo).expanduser().resolve()
+    if not origem.is_file():
+        raise Erro(f"{origem} não existe.")
+    if origem.suffix.lower() not in (".iso", ".mkv"):
+        raise Erro(f"{origem.name} não é ISO nem MKV.")
+    pasta = Path(a.pasta or pasta_xdg("VIDEOS"))
+    pasta.mkdir(parents=True, exist_ok=True)
+    destino = pasta / origem.name
+    if destino.exists():
+        raise Erro(f"{origem.name} já está na videoteca.")
+    total = origem.stat().st_size
+    exige_espaco(pasta, total)
+    parcial = destino.with_name(destino.name + ".part")
+    avisa(f"{total/1e9:.2f} GB -> {destino}")
+    copia(origem, parcial, total)
+    parcial.rename(destino)
+    termina(f"{origem.suffix[1:].upper()} importado, tamanho conferido.", destino)
+
+
+def cmd_importa_musica(a):
+    """Importa os FLACs de dentro de uma ISO (disco de dados) para a pasta de músicas, com os
+    nomes das tags, como o "Importar álbum". Lê a ISO com o osirrox, sem montar nada."""
+    origem = Path(a.arquivo).expanduser().resolve()
+    if not origem.is_file():
+        raise Erro(f"{origem} não existe.")
+    if not shutil.which("osirrox"):
+        raise Erro("falta o osirrox: sudo apt install xorriso")
+    capas = ("cover.jpg", "cover.png", "folder.jpg", "folder.png", "front.jpg", "front.png")
+    r = subprocess.run(["xorriso", "-indev", str(origem), "-find", "/", "-type", "f"],
+                       capture_output=True, text=True)
+    caminhos = [l.strip().strip("'") for l in r.stdout.splitlines() if l.startswith("'")]
+    querem = [c for c in caminhos if c.lower().endswith(".flac") or Path(c).name.lower() in capas]
+    if not any(c.lower().endswith(".flac") for c in querem):
+        raise Erro(f"nenhum FLAC em {origem.name}.")
+    musicas = Path(a.pasta or pasta_xdg("MUSIC"))
+    tmp = musicas / f".importando-{os.getpid()}"
+    raiz = tmp / nome_seguro(origem.stem)
+    prog = Progresso(len(querem))
+    prog.de = len(querem)
+    try:
+        raiz.mkdir(parents=True, exist_ok=True)
+        for prog.n, c in enumerate(querem, 1):
+            prog.item = Path(c).name
+            prog.mostra(prog.n - 1, forca=True)
+            alvo = raiz / c.lstrip("/")
+            alvo.parent.mkdir(parents=True, exist_ok=True)
+            x = subprocess.run(["osirrox", "-indev", str(origem), "-extract", c, str(alvo)],
+                               capture_output=True, text=True)
+            if x.returncode or not alvo.exists():
+                raise Erro(f"não foi possível ler {c} na ISO.")
+        copias, embutidas = plano_importacao(raiz, musicas)
+        for de, para in copias:
+            if not para.exists():
+                para.parent.mkdir(parents=True, exist_ok=True)
+                shutil.move(str(de), para)
+        for dados, para in embutidas:
+            if not para.exists():
+                para.write_bytes(dados)
+        prog.fim()
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    flacs = sum(1 for c in querem if c.lower().endswith(".flac"))
+    termina(f"{flacs} faixa{'s' * (flacs != 1)} no catálogo.", copias[0][1].parent)
 
 
 def tem_makemkv():
@@ -1176,7 +1528,7 @@ def fonte_dvd(a):
     if a.iso:
         f = Path(a.iso).resolve()
         if not f.is_file():
-            raise Erro(f"não achei {f}")
+            raise Erro(f"{f} não existe.")
         return f"iso:{f}", [f"{f}:ro"], f, nome_seguro(f.stem)
     info = exige_disco()
     exige_dvd(info)
@@ -1227,14 +1579,15 @@ def mkv_sem_perda(a, origem, pastas, dest):
     criada = not dest.exists()
     dest.mkdir(exist_ok=True)
     feitos, feito, prog = [], 0, Progresso(total)
+    prog.de = len(tits)
     tmp = dest / ".parcial"
     try:
         exige_espaco(dest, total)
-        for n, t in tits.items():
+        for prog.n, (n, t) in enumerate(tits.items(), 1):
             nome = t.get("arquivo") or f"t{n:02d}.mkv"
             prog.item = f"{nome} ({t['duracao']})"
             if (dest / nome).exists():
-                avisa(f"  {nome}: já existe, pulei")
+                avisa(f"  {nome}: já existe, pulado")
                 feito += t["bytes"]
                 continue
             shutil.rmtree(tmp, ignore_errors=True)
@@ -1378,6 +1731,9 @@ def main():
     x.add_argument("--mbid", help="id da edição no MusicBrainz")
     x.add_argument("--discid", help="disc ID, quando não se sabe a edição")
     x.add_argument("--album", help="título, para escolher entre edições do mesmo disc ID")
+    x.add_argument("--artista", help="sem id: busca a edição pelo artista e pelo álbum")
+    x.add_argument("--faixas", type=int, help="número de faixas, para escolher a edição certa")
+    x.add_argument("--ano", help="ano, para escolher a edição certa")
     novo("motor", cmd_motor, "tocador usado pela interface (comandos JSON no stdin)")
     x = novo("tocar-dvd", cmd_tocar_dvd, "abre o DVD, uma ISO ou um vídeo no VLC (dvdplay)")
     x.add_argument("arquivo", nargs="?")
@@ -1386,6 +1742,12 @@ def main():
     x.add_argument("-r", "--resgate", action="store_true", help="disco riscado: usa ddrescue")
     x.add_argument("-p", "--pasta", help="padrão: pasta de vídeos")
     x.add_argument("-e", "--ejetar", action="store_true", help="ejeta no fim")
+    x = novo("importa-musica", cmd_importa_musica, "importa os FLACs de dentro de uma ISO para o catálogo")
+    x.add_argument("arquivo")
+    x.add_argument("-p", "--pasta", help="padrão: pasta de músicas")
+    x = novo("importa-iso", cmd_importa_iso, "copia uma ISO ou um MKV para a pasta de vídeos (videoteca)")
+    x.add_argument("arquivo")
+    x.add_argument("-p", "--pasta", help="padrão: pasta de vídeos")
     x = novo("titulos", cmd_titulos, "lista os títulos do DVD ou de uma ISO")
     x.add_argument("iso", nargs="?", help="padrão: o disco no drive")
     x.add_argument("-m", "--minutos", type=int, default=10, help="ignora títulos mais curtos (padrão 10)")
