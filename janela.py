@@ -407,6 +407,8 @@ class Janela(Gtk.Window):
 
 def main():
     comando = sys.argv[1:] or [str(PASTA / "disco"), "tui"]
+    if comando[0].endswith("disco"):  # com o mesmo Python da janela (no Mac, o do .venv, não o do sistema)
+        comando = [sys.executable] + comando
     Gtk.Window.set_default_icon_name("rokuon")
     j = Janela(comando)
     j.show_all()

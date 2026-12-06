@@ -96,6 +96,23 @@ flatpak install --user flathub com.makemkv.MakeMKV
 DVDs comerciais costumam ser criptografados (CSS): para tocá-los, instale também o
 `libdvd-pkg`.
 
+### macOS (beta)
+
+Ainda em teste: escrito no Linux e não testado num Mac. Precisa do
+[Homebrew](https://brew.sh); em Macs com chip Apple (macOS 15 ou mais novo) as dependências vêm
+prontas, em Macs Intel o GTK e o VTE são compilados na instalação (demora).
+
+```sh
+git clone https://github.com/fdemacedof/rokuon.git
+cd rokuon
+sh mac/instalar.sh     # GTK, VTE, GStreamer, libdiscid, fontes e os comandos rokuon e disco
+rokuon
+```
+
+No Mac o CD de áudio é lido pelos AIFF que o sistema mostra no Finder (sem a correção de erros
+do cdparanoia) e o id do disco vem do libdiscid. Se algo falhar, a janela guarda o erro em
+`~/.cache/rokuon/janela.log`.
+
 ## Uso
 
 ```sh
@@ -111,6 +128,8 @@ disco --help      # linha de comando: info, rip-cd, ficha, iso, mkv, importa-iso
 | `disco`     | linha de comando e motor: drive, gravação, MusicBrainz, tocador, importação |
 | `tui.py`    | interface (Textual) |
 | `janela.py` | janela GTK com terminal VTE embutido: capas, disco girando e tela de CRT |
+| `plataforma.py` | o que muda entre Linux e macOS: drive, lixeira, notificações, programas de fora |
+| `mac/`      | instalação no macOS (beta) |
 | `debian/`   | empacotamento, ícone, atalho e página de manual |
 
 ## Licença

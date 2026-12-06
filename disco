@@ -2,7 +2,6 @@
 """Toca e extrai CDs e DVDs. Sem argumentos abre a interface; veja disco --help"""
 import argparse
 import csv
-import fcntl
 import json
 import math
 import os
@@ -18,9 +17,11 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-DEV = os.environ.get("DISCO_DEV", "/dev/sr0")
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # plataforma.py fica ao lado
+import plataforma as plat  # noqa: E402  (tudo o que muda entre Linux e Mac)
+
+DEV = os.environ.get("DISCO_DEV") or plat.dispositivo()
 AGENTE = "cd-rip-script/1.0"
-MAKEMKV = "com.makemkv.MakeMKV"
 
 
 JSON = os.environ.get("DISCO_JSON") == "1"  # modo usado pela interface (tui.py)
@@ -91,8 +92,7 @@ class Progresso:
 # ---------- utilidades ----------
 
 def pasta_xdg(tipo):
-    r = subprocess.run(["xdg-user-dir", tipo], capture_output=True, text=True)
-    return Path(r.stdout.strip() or Path.home())
+    return plat.pasta_usuario(tipo)
 
 
 def nome_seguro(texto):
@@ -101,28 +101,13 @@ def nome_seguro(texto):
     return texto.lstrip(".")[:120].strip() or "sem nome"
 
 
-def udev():
-    r = subprocess.run(["udevadm", "info", "-q", "property", "-n", DEV],
-                       capture_output=True, text=True)
-    return dict(l.split("=", 1) for l in r.stdout.splitlines() if "=" in l)
-
-
 def estado_drive():
-    """1 sem disco, 2 bandeja aberta, 3 lendo, 4 disco pronto (ioctl CDROM_DRIVE_STATUS)."""
-    try:
-        fd = os.open(DEV, os.O_RDONLY | os.O_NONBLOCK)
-    except OSError:
-        return 0
-    try:
-        return fcntl.ioctl(fd, 0x5326, 0)
-    except OSError:
-        return 0
-    finally:
-        os.close(fd)
+    """1 sem disco, 2 bandeja aberta, 3 lendo, 4 disco pronto (0: sem drive)."""
+    return plat.estado_drive(DEV)
 
 
 def exige_disco():
-    """Confere o drive pelo ioctl: /sys/block/sr0/size fica velho sem disco."""
+    """Confere o estado do drive e devolve os dados do disco (plataforma.info_disco)."""
     for _ in range(20):
         estado = estado_drive()
         if estado != 3:
@@ -134,16 +119,16 @@ def exige_disco():
         raise Erro("a bandeja está aberta.")
     if estado != 4:
         raise Erro("não há disco no drive (ou ele ainda não foi reconhecido).")
-    return udev()
+    return plat.info_disco(DEV)
 
 
 def exige_cd(info):
-    if int(info.get("ID_CDROM_MEDIA_TRACK_COUNT_AUDIO", 0)) == 0:
+    if info["audio"] == 0:
         raise Erro("o disco no drive não tem faixas de áudio.")
 
 
 def exige_dvd(info):
-    if "ID_CDROM_MEDIA_DVD" not in info:
+    if not info["dvd"]:
         raise Erro("o disco no drive não é um DVD.")
 
 
@@ -164,12 +149,10 @@ def resumo():
     e = estado_drive()
     if e != 4:
         return {"tipo": nomes.get(e, "vazio")}
-    i = udev()
-    audio = int(i.get("ID_CDROM_MEDIA_TRACK_COUNT_AUDIO", 0))
-    if audio:
-        return {"tipo": "cd", "faixas": audio}
-    return {"tipo": "dvd" if "ID_CDROM_MEDIA_DVD" in i else "dados",
-            "rotulo": i.get("ID_FS_LABEL", ""), "fs": i.get("ID_FS_TYPE", ""),
+    i = plat.info_disco(DEV)
+    if i["audio"]:
+        return {"tipo": "cd", "faixas": i["audio"]}
+    return {"tipo": "dvd" if i["dvd"] else "dados", "rotulo": i["rotulo"], "fs": i["fs"],
             "bytes": tamanho_disco()}
 
 
@@ -191,7 +174,7 @@ def cmd_info(a):
 def cmd_tocar_cd(a):
     i = exige_disco()
     exige_cd(i)
-    n = int(i["ID_CDROM_MEDIA_TRACK_COUNT_AUDIO"])
+    n = i["audio"]
     cmd = ["nvlc", f"cdda://{DEV}"]
     if a.faixa is not None:
         if not 1 <= a.faixa <= n:
@@ -209,7 +192,7 @@ def cmd_tocar_dvd(a):
     else:
         exige_dvd(exige_disco())
         uri = f"dvd://{DEV}"
-    subprocess.Popen(["vlc", uri], stdout=subprocess.DEVNULL,
+    subprocess.Popen([plat.vlc() or "vlc", uri], stdout=subprocess.DEVNULL,
                      stderr=subprocess.DEVNULL, start_new_session=True)
 
 
@@ -255,6 +238,12 @@ def roda(Gst, desc, prepara=None, ao_receber_tags=None, ao_andar=None):
 
 
 def le_indice(Gst):
+    try:
+        pronto = plat.indice_cd(DEV)  # no Mac, pelo libdiscid
+    except OSError as e:
+        raise Erro(str(e))
+    if pronto:
+        return pronto
     achado = {}
 
     def tags(t):
@@ -499,10 +488,11 @@ def confere(Gst, arq, esperado):
 
 def le_album(a):
     """Índice do CD + dados do MusicBrainz: (durações, lista de edições)."""
-    exige_cd(exige_disco())
+    info = exige_disco()
+    exige_cd(info)
     Gst = inicia_gst()
     discid, durs = le_indice(Gst)
-    audio = int(udev()["ID_CDROM_MEDIA_TRACK_COUNT_AUDIO"])
+    audio = info["audio"]
     durs = {n: s for n, s in sorted(durs.items())[:audio]}
     return Gst, discid, durs, consulta_mb(discid)
 
@@ -571,7 +561,7 @@ def cmd_rip_cd(a):
         parcial = arq.with_name(arq.name + ".part")
         prog.mostra(feito, 0.0, forca=True)
         try:
-            grava_faixa(Gst, f"cdparanoiasrc name=fonte device={DEV} track={n} paranoia-mode=full",
+            grava_faixa(Gst, plat.fonte_cd(DEV, n),
                         parcial, alb, n, total,
                         lambda s: prog.mostra(feito + min(s, esperado), min(s / esperado, 1)))
             confere(Gst, parcial, esperado)
@@ -1276,11 +1266,11 @@ def cmd_motor(a):
             with trava:
                 estado["prox"], estado["trocando"] = c.get("prox"), False
             estado["n"] = c.get("n")  # a interface ignora eventos de uma faixa antiga
-            pb.set_property("uri", c["uri"])
+            pb.set_property("uri", plat.uri_tocavel(DEV, c["uri"]))
             pb.set_state(Gst.State.PLAYING)
         elif acao == "prox":
             with trava:
-                estado["prox"] = c.get("uri")
+                estado["prox"] = plat.uri_tocavel(DEV, c.get("uri"))
         elif acao == "pausa":
             _, atual, pendente = pb.get_state(0)
             if Gst.State.PLAYING in (atual, pendente):
@@ -1337,7 +1327,7 @@ def cmd_motor(a):
 
 def termina(texto, caminho, ejetar=False):
     if ejetar:
-        subprocess.run(["eject", DEV])
+        plat.ejeta(DEV)
     if JSON:
         evento("fim", texto=texto, caminho=str(caminho))
     else:
@@ -1347,7 +1337,7 @@ def termina(texto, caminho, ejetar=False):
 # ---------- extrair DVD ----------
 
 def tamanho_disco():
-    return int(Path(f"/sys/block/{Path(DEV).resolve().name}/size").read_text()) * 512
+    return plat.tamanho_disco(DEV)
 
 
 def copia(origem, destino, total, resgate=False):
@@ -1385,7 +1375,7 @@ def copia(origem, destino, total, resgate=False):
 
 def copia_resgate(origem, destino, total, prog):
     if not shutil.which("ddrescue"):
-        raise Erro("falta o ddrescue: sudo apt install gddrescue")
+        raise Erro(f"falta o ddrescue: {plat.como_instalar('ddrescue')}")
     mapa = Path(str(destino) + ".map")  # permite retomar depois
     p = subprocess.Popen(["ddrescue", "-q", "-b", "2048", "-r", "3", "-s", str(total),
                           str(origem), str(destino), str(mapa)])
@@ -1415,18 +1405,18 @@ def encerra(p):
 
 def cmd_iso(a):
     info = exige_disco()
-    if info.get("ID_FS_TYPE") not in ("udf", "iso9660"):
+    if info["fs"] not in ("udf", "iso9660"):
         raise Erro("o disco não tem sistema de arquivos UDF/ISO. Para CD de áudio use cdrip.")
     total = tamanho_disco()
     pasta = Path(a.pasta or pasta_xdg("VIDEOS"))
     pasta.mkdir(parents=True, exist_ok=True)
-    destino = pasta / (nome_seguro(a.nome or info.get("ID_FS_LABEL", "disco")) + ".iso")
+    destino = pasta / (nome_seguro(a.nome or info["rotulo"] or "disco") + ".iso")
     if destino.exists():
         raise Erro(f"{destino} já existe. Escolha outro nome.")
     parcial = destino.with_name(destino.name + ".part")
     exige_espaco(pasta, total - (parcial.stat().st_size if parcial.exists() else 0))
     avisa(f"{total/1e9:.2f} GB -> {destino}")
-    copia(DEV, parcial, total, a.resgate)
+    copia(plat.dispositivo_bruto(DEV), parcial, total, a.resgate)
     parcial.rename(destino)
     registra_gravado(destino)
     termina("ISO criada, tamanho conferido.", destino, a.ejetar)
@@ -1477,7 +1467,7 @@ def cmd_importa_musica(a):
     if not origem.is_file():
         raise Erro(f"{origem} não existe.")
     if not shutil.which("osirrox"):
-        raise Erro("falta o osirrox: sudo apt install xorriso")
+        raise Erro(f"falta o osirrox: {plat.como_instalar('xorriso')}")
     capas = ("cover.jpg", "cover.png", "folder.jpg", "folder.png", "front.jpg", "front.png")
     r = subprocess.run(["xorriso", "-indev", str(origem), "-find", "/", "-type", "f"],
                        capture_output=True, text=True)
@@ -1517,16 +1507,12 @@ def cmd_importa_musica(a):
 
 
 def tem_makemkv():
-    if not shutil.which("flatpak"):  # sem flatpak não há MakeMKV; o subprocess quebraria
-        return False
-    return subprocess.run(["flatpak", "info", MAKEMKV], capture_output=True).returncode == 0
+    return plat.tem_makemkv()
 
 
 def makemkv(args, pastas, ao_ler):
     """Roda o makemkvcon em modo robô e entrega cada linha como (chave, campos)."""
-    cmd = ["flatpak", "run", "--die-with-parent", "--command=makemkvcon"]
-    cmd += [f"--filesystem={x}" for x in pastas]
-    p = subprocess.Popen(cmd + [MAKEMKV, "-r", "--progress=-same"] + args, text=True,
+    p = subprocess.Popen(plat.makemkvcon(pastas) + ["-r", "--progress=-same"] + args, text=True,
                          errors="replace", stdin=subprocess.DEVNULL,
                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     try:
@@ -1576,12 +1562,12 @@ def fonte_dvd(a):
         return f"iso:{f}", [f"{f}:ro"], f, nome_seguro(f.stem)
     info = exige_disco()
     exige_dvd(info)
-    return f"dev:{DEV}", [], Path(DEV), nome_seguro(info.get("ID_FS_LABEL", "dvd"))
+    return f"dev:{DEV}", [], Path(DEV), nome_seguro(info["rotulo"] or "dvd")
 
 
 def exige_makemkv():
     if not tem_makemkv():
-        raise Erro(f"falta o MakeMKV: flatpak install --user flathub {MAKEMKV}")
+        raise Erro(f"falta o MakeMKV: {plat.como_instalar('makemkv')}")
 
 
 def cmd_titulos(a):
@@ -1599,7 +1585,7 @@ def cmd_titulos(a):
 def cmd_mkv(a):
     if a.menor:
         if not shutil.which("HandBrakeCLI"):
-            raise Erro("falta o HandBrake: sudo apt install handbrake-cli")
+            raise Erro(f"falta o HandBrake: {plat.como_instalar('handbrake')}")
     else:
         exige_makemkv()
     origem, pastas, fonte, nome = fonte_dvd(a)
@@ -1698,14 +1684,11 @@ def mkv_menor(fonte, saida):
 
 
 def cmd_deps(a):
-    como_makemkv = f"flatpak install --user flathub {MAKEMKV}"
-    if not shutil.which("flatpak"):
-        como_makemkv = f"sudo apt install flatpak; depois {como_makemkv}"
     itens = [
-        ("VLC", bool(shutil.which("vlc")), "tocar CDs e DVDs", "sudo apt install vlc"),
-        ("MakeMKV", tem_makemkv(), "MKV sem perda", como_makemkv),
-        ("HandBrake", bool(shutil.which("HandBrakeCLI")), "MKV menor", "sudo apt install handbrake-cli"),
-        ("ddrescue", bool(shutil.which("ddrescue")), "ISO de disco riscado", "sudo apt install gddrescue"),
+        ("VLC", bool(plat.vlc()), "tocar CDs e DVDs", plat.como_instalar("vlc")),
+        ("MakeMKV", tem_makemkv(), "MKV sem perda", plat.como_instalar("makemkv")),
+        ("HandBrake", bool(shutil.which("HandBrakeCLI")), "MKV menor", plat.como_instalar("handbrake")),
+        ("ddrescue", bool(shutil.which("ddrescue")), "ISO de disco riscado", plat.como_instalar("ddrescue")),
     ]
     if JSON:
         evento("deps", itens=[dict(zip(("nome", "ok", "para", "como"), i)) for i in itens])
@@ -1721,7 +1704,7 @@ def cmd_janela(a):
 
 
 def tem_janela():
-    if not (os.environ.get("WAYLAND_DISPLAY") or os.environ.get("DISPLAY")):
+    if not plat.tem_tela():
         return False
     try:
         import gi
@@ -1740,7 +1723,7 @@ def cmd_tui(a):
         try:
             import textual  # noqa: F401
         except ImportError:
-            raise Erro("a interface não está instalada. Rode: sudo apt install python3-textual\n"
+            raise Erro(f"a interface não está instalada. Rode: {plat.como_instalar('textual')}\n"
                        "ou, em desenvolvimento, em ~/Projetos/discos rode:\n"
                        "  uv venv --python /usr/bin/python3 .venv && uv pip install --python .venv/bin/python textual")
         py = Path(sys.executable)

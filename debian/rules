@@ -20,6 +20,7 @@ binary binary-arch binary-indep: build
 	install -m 0755 disco $(STAGE)/usr/lib/$(PKG)/disco
 	install -m 0644 tui.py $(STAGE)/usr/lib/$(PKG)/tui.py
 	install -m 0644 janela.py $(STAGE)/usr/lib/$(PKG)/janela.py
+	install -m 0644 plataforma.py $(STAGE)/usr/lib/$(PKG)/plataforma.py
 	ln -s ../lib/$(PKG)/disco $(STAGE)/usr/bin/disco
 	ln -s ../lib/$(PKG)/disco $(STAGE)/usr/bin/$(PKG)
 	gzip -9n -c debian/disco.1 > $(STAGE)/usr/share/man/man1/disco.1.gz && chmod 0644 $(STAGE)/usr/share/man/man1/disco.1.gz

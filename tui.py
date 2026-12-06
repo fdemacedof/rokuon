@@ -74,11 +74,7 @@ FONTES = [("glasstty", "Glass TTY VT220", "Glass TTY VT220", "fonts-glasstty"),
 
 
 def familias_instaladas():
-    try:
-        r = subprocess.run(["fc-list", ":", "family"], capture_output=True, text=True, timeout=10)
-    except (OSError, subprocess.TimeoutExpired):
-        return None
-    return {f.strip() for linha in r.stdout.splitlines() for f in linha.split(",")}
+    return disco.plat.familias_fontes()
 ACOES_MENU = ("nova_pl", "importar", "importar_iso", "importar_mus")  # itens que fazem algo, sem página
 GRAVADO = "[bold #ffffff on #2a5db0]主[/] "  # 主 (dono): gravado por você com o ROKUON, um ícone azul reduzido
 VISUAIS = [("barras", "barras do áudio"), ("logo", "disco girando"), ("nada", "nenhuma")]
@@ -2360,11 +2356,9 @@ class Discos(App):
             self.pede_hex(chave, f"{chave}:", self.cfg["cores"][chave])
 
     def action_abre_readme(self):
-        try:
-            subprocess.Popen(["xdg-open", README], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                             stderr=subprocess.DEVNULL, start_new_session=True)
-        except OSError:
-            self.notify("erro: xdg-open não encontrado.", severity="error")
+        erro = disco.plat.abre(README)
+        if erro:
+            self.notify(f"erro: {escape(erro)}", severity="error")
 
     # ---------- fonte ----------
 
@@ -2373,7 +2367,7 @@ class Discos(App):
         lista.clear_options()
         instaladas = familias_instaladas()
         lista.add_options([nome if instaladas is None or familia in instaladas
-                           else f"{nome}  [dim](não instalada: sudo apt install {pacote})[/]"
+                           else f"{nome}  [dim](não instalada: {disco.plat.como_instalar(pacote)})[/]"
                            for _, nome, familia, pacote in FONTES])
         ids = [f[0] for f in FONTES]
         atual = self.cfg.get("fonte", "glasstty")
@@ -3101,11 +3095,9 @@ class Discos(App):
         if not arq:
             self.escolhe_capa(alvo)
             return
-        try:
-            subprocess.Popen(["xdg-open", arq], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                             stderr=subprocess.DEVNULL, start_new_session=True)
-        except OSError:
-            self.notify("erro: xdg-open não encontrado.", severity="error")
+        erro = disco.plat.abre(arq)
+        if erro:
+            self.notify(f"erro: {escape(erro)}", severity="error")
 
     # ---------- escolher capa ----------
 
@@ -3981,10 +3973,9 @@ class Discos(App):
 
     @work(thread=True)
     def ejeta(self):
-        r = subprocess.run(["eject", disco.DEV], capture_output=True, text=True)
-        if r.returncode:
-            self.call_from_thread(self.notify, f"erro: {escape(r.stderr.strip()) or 'ejeção falhou'}",
-                                  severity="error")
+        erro = disco.plat.ejeta(disco.DEV)
+        if erro:
+            self.call_from_thread(self.notify, f"erro: {escape(erro)}", severity="error")
 
     def action_cancelar(self):
         if self.proc:
@@ -4037,11 +4028,7 @@ class Discos(App):
 
     def lixeira(self, caminho):
         """Manda para a lixeira (dá para desfazer pelo Arquivos). Devolve o erro, ou None."""
-        try:
-            r = subprocess.run(["gio", "trash", "--", str(caminho)], capture_output=True, text=True)
-        except OSError:
-            return "lixeira indisponível (falta o gio)"
-        return (r.stderr.strip().splitlines() or ["não foi para a lixeira"])[-1] if r.returncode else None
+        return disco.plat.lixeira(caminho)
 
     def remove_album(self, alb):
         if not alb or alb.get("chave") == "cd" or not alb.get("pasta"):
@@ -4281,9 +4268,8 @@ class Discos(App):
             self.w("#p_total", ProgressBar).update(progress=100)
         self.notify(escape(texto), severity={"fim": "information", "cancelado": "warning"}.get(d["ev"], "error"),
                     timeout=10)
-        if d["ev"] != "cancelado" and shutil.which("notify-send"):
-            subprocess.Popen(["notify-send", "-a", "ROKUON", self.nome_tarefa, texto],
-                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if d["ev"] != "cancelado":
+            disco.plat.notifica(self.nome_tarefa, texto)
         if self.args_tarefa[:1] in (["rip-cd"], ["importa-musica"]):  # o álbum novo aparece em Álbuns
             if self.args_tarefa[0] == "importa-musica" and d.get("caminho"):
                 self.importado = d["caminho"]
