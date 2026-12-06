@@ -39,6 +39,9 @@ def escape(texto):
 
 
 DISCO = os.environ.get("DISCO_BACKEND") or str(Path(__file__).resolve().parent / "disco")
+# no Mac, pelo mesmo Python da interface (o .venv do mac/instalar.sh): o "#!/usr/bin/python3" do
+# script lá é o Python da Apple, sem o GStreamer do Homebrew (o tocador e o VLC falhavam calados)
+CMD_DISCO = [sys.executable, DISCO] if sys.platform == "darwin" else [DISCO]
 AMBIENTE = {**os.environ, "DISCO_JSON": "1"}
 
 # reaproveita as funções do script (estado do drive, pastas, tags) sem rodar o main dele
@@ -397,7 +400,7 @@ FILHOS = set()  # consultas em andamento (ficha, títulos...): ao sair, são enc
 
 def roda_json(*args):
     """Roda o disco e devolve (último evento útil, mensagem de erro)."""
-    proc = subprocess.Popen([DISCO, *args], env=AMBIENTE, stdin=subprocess.DEVNULL,
+    proc = subprocess.Popen([*CMD_DISCO, *args], env=AMBIENTE, stdin=subprocess.DEVNULL,
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     FILHOS.add(proc)
     try:
@@ -2622,8 +2625,7 @@ class Discos(App):
     @on(Button.Pressed, "#b_dvd_ver")
     def assiste_dvd(self):
         if not self.ocupado():
-            subprocess.run([DISCO, "tocar-dvd"], stdin=subprocess.DEVNULL, capture_output=True)
-            self.notify("abrindo no VLC...")
+            self.abre_vlc()
 
     def atualiza_origens(self):
         """ISOs da pasta de vídeos (e o DVD, na conversão) nas listas de origem."""
@@ -3303,7 +3305,7 @@ class Discos(App):
 
     def motor_cmd(self, **c):
         if not self.motor or self.motor.poll() is not None:
-            self.motor = subprocess.Popen([DISCO, "motor"], env=AMBIENTE, stdin=subprocess.PIPE,
+            self.motor = subprocess.Popen([*CMD_DISCO, "motor"], env=AMBIENTE, stdin=subprocess.PIPE,
                                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                           text=True, errors="replace")
             threading.Thread(target=self.le_motor, args=(self.motor,), daemon=True).start()
@@ -4080,8 +4082,18 @@ class Discos(App):
         if not video:
             return
         v = video["arq"]
-        subprocess.run([DISCO, "tocar-dvd", v], stdin=subprocess.DEVNULL, capture_output=True)
-        self.notify("abrindo no VLC...")
+        self.abre_vlc(v)
+
+    def abre_vlc(self, *arquivo):
+        """Abre o DVD (ou um vídeo) no VLC; se não der, mostra o erro do disco."""
+        r = subprocess.run([*CMD_DISCO, "tocar-dvd", *arquivo], stdin=subprocess.DEVNULL,
+                           capture_output=True, text=True, errors="replace")
+        if r.returncode:
+            erro = (r.stderr.strip().splitlines() or ["VLC não abriu."])[-1]
+            erro = erro.removeprefix("Erro: ").removeprefix("erro: ")
+            self.notify(f"erro: {escape(erro)}", severity="error")
+        else:
+            self.notify("abrindo no VLC...")
 
     # ---------- tarefas ----------
 
@@ -4199,7 +4211,7 @@ class Discos(App):
         if self.tocando_cd() and le_drive:
             self.para_musica()
             self.notify("CD parado para liberar o drive.")
-        self.proc = subprocess.Popen([DISCO, *args], env=AMBIENTE, stdin=subprocess.DEVNULL,
+        self.proc = subprocess.Popen([*CMD_DISCO, *args], env=AMBIENTE, stdin=subprocess.DEVNULL,
                                      stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                                      errors="replace", start_new_session=True)
         self.args_tarefa = args

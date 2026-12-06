@@ -192,7 +192,10 @@ def cmd_tocar_dvd(a):
     else:
         exige_dvd(exige_disco())
         uri = f"dvd://{DEV}"
-    subprocess.Popen([plat.vlc() or "vlc", uri], stdout=subprocess.DEVNULL,
+    vlc = plat.vlc()
+    if not vlc:
+        raise Erro(f"falta o VLC: {plat.como_instalar('vlc')}")
+    subprocess.Popen([vlc, uri], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                      stderr=subprocess.DEVNULL, start_new_session=True)
 
 
