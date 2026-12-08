@@ -5,9 +5,14 @@ A interface (tui.py) conversa com a janela por um socket Unix (variável ROKUON_
 uma mensagem JSON por linha:
   interface -> janela: capa {arq, x, y, w, h} ou null (em células), fundo e texto "#rrggbb",
                        fonte "glasstty" | "3270" | "spleen" | "unifont" | "ocra" | "plex" | "sistema",
-                       logo {x, y, w, h, gira} ou null (o disco do ROKUON girando no player),
-                       escolhe_arquivo {id, titulo, pasta, tipos}
-  janela -> interface: celula [largura, altura] em pixels, arquivo {id, caminho}
+                       logo {x, y, w, h, gira, arq, brilho} ou null (o disco do ROKUON girando no
+                       player; com arq, o disco de um vinil, em PNG, e o brilho parado por cima),
+                       crt "suave" | "media" | "forte" | null (a tela de tubo),
+                       virada {x, y, w, h, de, para} ou null (o vinil virando de lado, no lugar da
+                       capa do player; de e para são os SVGs das duas faces),
+                       escolhe_arquivo {id, titulo, pasta, tipos, varios}
+  janela -> interface: celula [largura, altura] em pixels, arquivo {id, caminho, caminhos},
+                       soltou [caminhos] (arquivos arrastados para a janela)
 """
 import json
 import math
@@ -40,6 +45,106 @@ FONTES = {"glasstty": ("Glass TTY VT220", 1.3), "3270": ("IBM 3270", 1.2), "sple
           "unifont": ("Unifont", 1.18), "ocra": ("OCRA", 0.82), "plex": ("IBM Plex Mono", 1.0),
           "sistema": (None, 1.0)}
 GIRO = 0.55  # voltas por segundo, perto de um LP (33⅓ rpm)
+GAMA = 2.2  # a tela guarda as cores com gama: um valor de 50% emite uns 22% da luz
+# a tela de tubo, pensada em luz de verdade (não em valor de tela); a conta com o gama acha a
+# transparência que dá cada efeito. Por nível: quanto da luz cada linha escura tira; quanto o
+# fósforo brilha a mais, em halo; quanto a faixa que rola clareia; quanto da luz os cantos do vidro
+# perdem; e a força do reflexo da sala no vidro
+CRT_NIVEIS = {
+    "suave": {"linha": 0.25, "halo": 0.02, "faixa": 0.06, "vidro": 0.25, "reflexo": 0.012, "ruido": 0.035},
+    "media": {"linha": 0.40, "halo": 0.04, "faixa": 0.10, "vidro": 0.35, "reflexo": 0.020, "ruido": 0.055},
+    "forte": {"linha": 0.55, "halo": 0.06, "faixa": 0.15, "vidro": 0.45, "reflexo": 0.030, "ruido": 0.08},
+}
+RUIDO_LADO, RUIDO_QUADROS = 192, 6  # o chuvisco: quadros de 192 px, repetidos pela tela, trocando
+_ruidos = {}
+
+
+def ruido_crt(nivel):
+    """Os quadros do chuvisco: pontos claros e escuros de força aleatória (até n["ruido"] de
+    opacidade), em ARGB pré-multiplicado. Feitos uma vez por nível."""
+    if nivel not in _ruidos:
+        maximo = CRT_NIVEIS[nivel]["ruido"]
+        quadros = []
+        for _ in range(RUIDO_QUADROS):
+            bruto = os.urandom(RUIDO_LADO * RUIDO_LADO * 2)
+            px = bytearray(RUIDO_LADO * RUIDO_LADO * 4)
+            for k in range(RUIDO_LADO * RUIDO_LADO):
+                a = int(bruto[2 * k] * maximo)
+                cor = a if bruto[2 * k + 1] & 1 else 0  # claro (branco com alfa a) ou escuro (preto)
+                px[4 * k:4 * k + 4] = bytes((cor, cor, cor, a))
+            sup = cairo.ImageSurface.create_for_data(px, cairo.FORMAT_ARGB32, RUIDO_LADO, RUIDO_LADO)
+            quadros.append((sup, px))  # o px fica junto: a superfície usa a memória dele
+        _ruidos.clear()
+        _ruidos[nivel] = quadros
+    return _ruidos[nivel]
+# o halo do fósforo: cópias da tela deslocadas (dx, dy, peso), somadas; os pesos somam 1
+HALO = ((0, 0, 0.4), (1, 0, 0.1), (-1, 0, 0.1), (0, 1, 0.1), (0, -1, 0.1),
+        (2, 0, 0.05), (-2, 0, 0.05), (0, 2, 0.05), (0, -2, 0.05))
+_vidros = {}
+
+
+def em_tela(luz):
+    """A fração de luz que sobra -> o quanto escurecer no valor de tela (o alfa do preto por cima)."""
+    return 1 - max(luz, 0) ** (1 / GAMA)
+
+
+def vidro_crt(w, h, escala, nivel):
+    """O vidro abaulado do tubo, parado: as bordas perdendo luz para fora, os cantos arredondados
+    (o gabinete por trás) e o reflexo de uma janela da sala no canto de cima. Desenhado uma vez
+    por tamanho e nível."""
+    chave = (w, h, escala, nivel)
+    if chave in _vidros:
+        return _vidros[chave]
+    _vidros.clear()
+    n = CRT_NIVEIS[nivel]
+    sup = cairo.ImageSurface(cairo.FORMAT_ARGB32, w * escala, h * escala)
+    sup.set_device_scale(escala, escala)
+    cr = cairo.Context(sup)
+    # as bordas: um oval que escurece do meio para fora (em luz, até perder n["vidro"] nos cantos)
+    cr.save()
+    cr.translate(w / 2, h / 2)
+    cr.scale(w / 2, h / 2)
+    borda = cairo.RadialGradient(0, 0, 0.55, 0, 0, 1.45)
+    for t in (0, 0.25, 0.5, 0.75, 1):
+        borda.add_color_stop_rgba(t, 0, 0, 0, em_tela(1 - n["vidro"] * t ** 1.6))
+    cr.set_source(borda)
+    cr.paint()
+    cr.restore()
+    # o reflexo: uma mancha clara, alongada e inclinada, no canto de cima à esquerda
+    cr.save()
+    cr.translate(w * 0.24, h * 0.2)
+    cr.rotate(-0.35)
+    cr.scale(w * 0.22, h * 0.13)
+    luz = cairo.RadialGradient(0, 0, 0, 0, 0, 1)
+    luz.add_color_stop_rgba(0, 1, 1, 1, n["reflexo"])
+    luz.add_color_stop_rgba(0.6, 1, 1, 1, n["reflexo"] * 0.5)
+    luz.add_color_stop_rgba(1, 1, 1, 1, 0)
+    cr.set_source(luz)
+    cr.paint()
+    cr.restore()
+    # os cantos arredondados do vidro: fora dele, o gabinete escuro
+    r = max(10, min(w, h) * 0.035)
+    cr.new_path()
+    cr.rectangle(0, 0, w, h)
+    cr.new_sub_path()
+    cr.arc(w - r, r, r, -math.pi / 2, 0)
+    cr.arc(w - r, h - r, r, 0, math.pi / 2)
+    cr.arc(r, h - r, r, math.pi / 2, math.pi)
+    cr.arc(r, r, r, math.pi, 3 * math.pi / 2)
+    cr.close_path()
+    cr.set_fill_rule(cairo.FILL_RULE_EVEN_ODD)
+    cr.set_source_rgb(0.02, 0.02, 0.02)
+    cr.fill()
+    _vidros[chave] = sup
+    return sup
+
+
+def nivel_crt(cfg):
+    """O nível da tela de tubo na configuração (as versões antigas guardavam True/False)."""
+    v = cfg.get("crt", "media")
+    return "media" if v is True else v if v in CRT_NIVEIS else None
+
+
 CONFIG = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "rokuon" / "config.json"
 FUNDOS = {"grafite": "#121212", "preto": "#000000", "carvao": "#1d1f21", "noite": "#0e1525",
           "musgo": "#111a14", "vinho": "#1c1014", "sepia": "#1e1912", "papel": "#f2efe8"}  # versão 0.3
@@ -109,15 +214,22 @@ class Conteudo(Gtk.Overlay):
         self.add_overlay(self.disco)
         self.set_overlay_pass_through(self.disco, True)
         self.logo, self.lugar_logo, self.angulo, self.giro, self.pb_logo = None, None, 0.0, None, None
+        # o vinil virando de lado entre um lado e outro, no lugar da capa do player
+        self.vira = Gtk.Box()  # sem janela própria do GDK: não tem como pegar os cliques
+        self.vira.set_no_show_all(True)
+        self.vira.connect("draw", self.desenha_virada)
+        self.vira.connect("realize", sem_cliques)
+        self.add_overlay(self.vira)
+        self.set_overlay_pass_through(self.vira, True)
+        self.virada, self.lugar_vira, self.faces, self.vira_t0, self.vira_timer = None, None, None, 0, None
         # por cima de tudo, a tela de CRT: linhas de varredura e uma faixa de luz descendo devagar
-        self.crt, self.crt_y = None, 0
-        if cfg.get("crt", True):
-            self.crt = Gtk.Box()  # sem janela própria do GDK: não tem como pegar os cliques
-            self.crt.connect("draw", self.desenha_crt)
-            self.crt.connect("realize", sem_cliques)
-            self.add_overlay(self.crt)
-            self.set_overlay_pass_through(self.crt, True)
-            GLib.timeout_add(50, self.desce_crt)
+        self.crt_y, self.crt_nivel, self.crt_timer, self.crt_quadro = 0, None, None, 0
+        self.crt = Gtk.Box()  # sem janela própria do GDK: não tem como pegar os cliques
+        self.crt.connect("draw", self.desenha_crt)
+        self.crt.connect("realize", sem_cliques)
+        self.add_overlay(self.crt)
+        self.set_overlay_pass_through(self.crt, True)
+        self.muda_crt(nivel_crt(cfg))
         self.connect("get-child-position", self.lugar_da_capa)
 
         # socket por onde a interface fala com a janela
@@ -137,6 +249,10 @@ class Conteudo(Gtk.Overlay):
         self.term.connect("child-exited", lambda *_: (self.caminho.unlink(missing_ok=True), ao_acabar()))
         self.term.connect("char-size-changed", lambda *_: self.manda_celula())
         self.connect("size-allocate", lambda *_: self.posiciona())
+        # arquivos arrastados para a janela (as fotos do CD) vão para a interface como caminhos
+        self.term.drag_dest_set(Gtk.DestDefaults.ALL, [Gtk.TargetEntry.new("text/uri-list", 0, 0)],
+                                Gdk.DragAction.COPY)
+        self.term.connect("drag-data-received", self.soltou)
 
     def fonte(self, escolha):
         """A fonte escolhida em Configurações → Fonte, no tamanho proporcional ao do sistema.
@@ -196,6 +312,10 @@ class Conteudo(Gtk.Overlay):
             if "logo" in d:
                 self.logo = d["logo"]
                 self.posiciona_logo()
+            if "virada" in d:
+                self.recebe_virada(d["virada"])
+            if "crt" in d:
+                self.muda_crt(d["crt"] if d["crt"] in CRT_NIVEIS else None)
             if "fonte" in d:  # a interface recebe as medidas novas pelo char-size-changed
                 self.term.set_font(self.fonte(d["fonte"]))
             if "escolhe_arquivo" in d:
@@ -205,6 +325,12 @@ class Conteudo(Gtk.Overlay):
                     registra_erro()
                     self.manda(arquivo={"id": d["escolhe_arquivo"].get("id"), "caminho": None})
         return True
+
+    def soltou(self, _w, _ctx, _x, _y, dados, _info, _hora):
+        caminhos = [p for p in (GLib.filename_from_uri(u)[0] for u in dados.get_uris() or []
+                                if u.startswith("file://")) if p]
+        if caminhos:
+            self.manda(soltou=caminhos)
 
     # ---------- capa ----------
 
@@ -245,7 +371,8 @@ class Conteudo(Gtk.Overlay):
             GLib.idle_add(lambda: self.queue_resize() or False)  # fora da distribuição em andamento
 
     def lugar_da_capa(self, _overlay, filho, ret):
-        lugar = self.lugar if filho is self.imagem else self.lugar_logo if filho is self.disco else None
+        lugar = self.lugar if filho is self.imagem else self.lugar_logo if filho is self.disco \
+            else self.lugar_vira if filho is self.vira else None
         if not lugar:
             return False
         ret.x, ret.y, ret.width, ret.height = lugar
@@ -253,38 +380,108 @@ class Conteudo(Gtk.Overlay):
 
     # ---------- tela de CRT ----------
 
-    CRT_FAIXA = 140  # altura da faixa de luz, em pixels
+    CRT_VEL = 28  # pixels por segundo da faixa que rola (devagar, como num CRT filmado)
+
+    def muda_crt(self, nivel):
+        self.crt_nivel = nivel
+        if nivel and self.crt_timer is None:
+            self.crt_timer = GLib.timeout_add(83, self.desce_crt)
+        elif not nivel and self.crt_timer is not None:
+            GLib.source_remove(self.crt_timer)
+            self.crt_timer = None
+        self.crt.queue_draw()
+
+    def faixa_crt(self, h):
+        """(topo, altura) da faixa que rola agora: um terço da tela, descendo pelo relógio."""
+        alt = max(60, h // 3)
+        return (GLib.get_monotonic_time() / 1e6 * self.CRT_VEL) % (h + alt) - alt, alt
 
     def desce_crt(self):
+        """A cada 1/12 s: o chuvisco troca de quadro (a tela toda é redesenhada) e a faixa anda."""
         h = self.get_allocated_height()
         if h and self.crt.get_mapped():
-            antes = self.crt_y
-            self.crt_y = (self.crt_y + 3) % (h + self.CRT_FAIXA)
-            w = self.get_allocated_width()
-            self.crt.queue_draw_area(0, antes - self.CRT_FAIXA, w, self.CRT_FAIXA + 6)
+            self.crt_y = self.faixa_crt(h)[0]
+            self.crt_quadro += 1
+            self.crt.queue_draw()
         return True
 
     def desenha_crt(self, area, cr):
+        """A tela de tubo por cima do que o terminal acabou de desenhar, com as contas em luz:
+        1. o fósforo: cópias da tela, em halo, somadas; devolvem a luz que as linhas tiram (e um
+           pouco mais), espalhada em volta do que é claro;
+        2. a faixa que rola: soma mais uma cópia, mais forte no meio dela (clareia o que está na
+           tela, sem acinzentar o preto);
+        3. as linhas de varredura, uma escura a cada duas;
+        4. o chuvisco, de leve, que muda a cada quadro;
+        5. o vidro: bordas, cantos e o reflexo, parados."""
+        if not self.crt_nivel:
+            return False
+        n = CRT_NIVEIS[self.crt_nivel]
         w, h = area.get_allocated_width(), area.get_allocated_height()
-        cr.set_source_rgba(0, 0, 0, 0.3)  # uma linha escura a cada dois pixels
-        for y in range(0, h, 2):
-            cr.rectangle(0, y, w, 1)
+        x1, y1, x2, y2 = cr.clip_extents()  # só o pedaço que está sendo redesenhado
+        x1, y1 = max(0, math.floor(x1) - 2), max(0, math.floor(y1) - 2)
+        x2, y2 = min(w, math.ceil(x2) + 2), min(h, math.ceil(y2) + 2)
+        if x2 <= x1 or y2 <= y1:
+            return False
+        alvo = cr.get_target()
+        escala = round(alvo.get_device_scale()[0]) or 1
+        copia = cairo.ImageSurface(cairo.FORMAT_RGB24, (x2 - x1) * escala, (y2 - y1) * escala)
+        copia.set_device_scale(escala, escala)
+        c = cairo.Context(copia)
+        c.translate(-x1, -y1)
+        tela = cairo.SurfacePattern(alvo)
+        tela.set_matrix(cr.get_matrix())  # a tela do jeito que a camada a vê
+        c.set_source(tela)
+        c.set_operator(cairo.OPERATOR_SOURCE)
+        c.paint()
+        cr.save()
+        cr.set_operator(cairo.OPERATOR_ADD)
+        # metade das linhas perde n["linha"] da luz: na média sobra 1 - linha/2; a cópia somada
+        # multiplica o valor de tela por g, o que em luz vale g ** GAMA
+        ganho = (1 / (1 - n["linha"] / 2)) ** (1 / GAMA) - 1 + n["halo"]
+        for dx, dy, peso in HALO:
+            cr.set_source_surface(copia, x1 + dx, y1 + dy)
+            cr.paint_with_alpha(ganho * peso)
+        topo, alt = self.faixa_crt(h)
+        faixas = 12  # a faixa em tiras, mais forte no meio (um sino)
+        for k in range(faixas):
+            ya, yb = topo + alt * k / faixas, topo + alt * (k + 1) / faixas
+            if yb < y1 or ya > y2:
+                continue
+            forca = math.sin(math.pi * (k + 0.5) / faixas) ** 2
+            cr.save()
+            cr.rectangle(x1, ya, x2 - x1, yb - ya)
+            cr.clip()
+            cr.set_source_surface(copia, x1, y1)
+            cr.paint_with_alpha(((1 + n["faixa"]) ** (1 / GAMA) - 1) * forca)
+            cr.restore()
+        cr.restore()
+        cr.set_source_rgba(0, 0, 0, em_tela(1 - n["linha"]))
+        for y in range(int(y1) - int(y1) % 2, int(y2) + 1, 2):
+            cr.rectangle(x1, y, x2 - x1, 1)
         cr.fill()
-        y1 = self.crt_y
-        faixa = cairo.LinearGradient(0, y1 - self.CRT_FAIXA, 0, y1)
-        faixa.add_color_stop_rgba(0, 1, 1, 1, 0)
-        faixa.add_color_stop_rgba(0.85, 1, 1, 1, 0.06)
-        faixa.add_color_stop_rgba(1, 1, 1, 1, 0)
-        cr.set_source(faixa)
-        cr.rectangle(0, y1 - self.CRT_FAIXA, w, self.CRT_FAIXA)
+        # o chuvisco: um quadro por vez, em posição sorteada (o desenho não se repete à vista)
+        quadros = ruido_crt(self.crt_nivel)
+        k = self.crt_quadro
+        sup = quadros[k % len(quadros)][0]
+        chuvisco = cairo.SurfacePattern(sup)
+        chuvisco.set_extend(cairo.EXTEND_REPEAT)
+        chuvisco.set_filter(cairo.FILTER_NEAREST)
+        m = cairo.Matrix()
+        m.translate((k * 73) % RUIDO_LADO, (k * 131) % RUIDO_LADO)
+        chuvisco.set_matrix(m)
+        cr.set_source(chuvisco)
+        cr.rectangle(x1, y1, x2 - x1, y2 - y1)
         cr.fill()
+        cr.set_source_surface(vidro_crt(w, h, escala, self.crt_nivel), 0, 0)
+        cr.paint()
         return False
 
     # ---------- o disco girando ----------
 
     def posiciona_logo(self):
         lg = self.logo
-        if not lg or not LOGO:
+        if not lg or not (lg.get("arq") or LOGO):
             self.lugar_logo = None
             self.disco.hide()
             self.para_giro()
@@ -318,19 +515,91 @@ class Conteudo(Gtk.Overlay):
         lado = min(area.get_allocated_width(), area.get_allocated_height())
         Gdk.cairo_set_source_rgba(cr, self.fundo)
         cr.paint()
-        if not lado or not LOGO:
+        lg = self.logo or {}
+        arq = lg.get("arq") or (str(LOGO) if LOGO else None)
+        if not lado or not arq:
             return False
         escala = self.get_scale_factor()
-        if not self.pb_logo or self.pb_logo[0] != lado * escala:
+        chave = (lado * escala, arq, lg.get("brilho"))
+        if not self.pb_logo or self.pb_logo[0] != chave:
             try:
-                pb = GdkPixbuf.Pixbuf.new_from_file_at_scale(str(LOGO), lado * escala, lado * escala, True)
+                pb = GdkPixbuf.Pixbuf.new_from_file_at_scale(arq, lado * escala, lado * escala, True)
+                luz = GdkPixbuf.Pixbuf.new_from_file_at_scale(lg["brilho"], lado * escala, lado * escala, True) \
+                    if lg.get("brilho") else None
             except GLib.Error:
                 return False
-            self.pb_logo = (lado * escala, pb)
-        pb = self.pb_logo[1]
+            self.pb_logo = (chave, pb, luz)
+        _, pb, luz = self.pb_logo
         cr.translate(lado / 2, lado / 2)
-        cr.rotate(self.angulo)
         cr.scale(1 / escala, 1 / escala)
+        cr.save()
+        cr.rotate(self.angulo)
+        Gdk.cairo_set_source_pixbuf(cr, pb, -pb.get_width() / 2, -pb.get_height() / 2)
+        cr.paint()
+        cr.restore()
+        if luz:  # a luz nos sulcos fica parada enquanto o disco gira
+            Gdk.cairo_set_source_pixbuf(cr, luz, -luz.get_width() / 2, -luz.get_height() / 2)
+            cr.paint()
+        return False
+
+    # ---------- vinil virando de lado ----------
+
+    VIRA_ESPERA, VIRA_DURA = 0.35, 1.3  # segundos parado antes de virar; quanto leva a virada
+
+    def recebe_virada(self, v):
+        antes, self.virada = self.virada, v
+        if not v:
+            self.lugar_vira, self.faces = None, None
+            self.vira.hide()
+            if self.vira_timer is not None:
+                GLib.source_remove(self.vira_timer)
+                self.vira_timer = None
+            return
+        cw, ch = self.term.get_char_width(), self.term.get_char_height()
+        pad = self.term.get_style_context().get_padding(Gtk.StateFlags.NORMAL)
+        lado = min(v["w"] * cw, v["h"] * ch)
+        self.lugar_vira = (int(pad.left + v["x"] * cw + (v["w"] * cw - lado) / 2),
+                           int(pad.top + v["y"] * ch + (v["h"] * ch - lado) / 2), lado, lado)
+        if not antes or (antes["de"], antes["para"]) != (v["de"], v["para"]):  # outra virada: começa do início
+            self.faces, self.vira_t0 = None, GLib.get_monotonic_time()
+            if self.vira_timer is None:
+                self.vira_timer = GLib.timeout_add(16, self.anda_virada)
+        self.vira.show()
+        GLib.idle_add(lambda: self.queue_resize() or False)
+
+    def anda_virada(self):
+        self.vira.queue_draw()
+        if (GLib.get_monotonic_time() - self.vira_t0) / 1e6 > self.VIRA_ESPERA + self.VIRA_DURA:
+            self.vira_timer = None
+            return False  # parado no lado novo até o play
+        return True
+
+    def face(self, svg, lado):
+        ld = GdkPixbuf.PixbufLoader.new_with_type("svg")
+        ld.set_size(lado, lado)
+        ld.write(svg.encode())
+        ld.close()
+        return ld.get_pixbuf()
+
+    def desenha_virada(self, area, cr):
+        lado = min(area.get_allocated_width(), area.get_allocated_height())
+        Gdk.cairo_set_source_rgba(cr, self.fundo)
+        cr.paint()
+        if not lado or not self.virada:
+            return False
+        escala = self.get_scale_factor()
+        if not self.faces or self.faces[0] != lado * escala:
+            try:
+                self.faces = (lado * escala, self.face(self.virada["de"], lado * escala),
+                              self.face(self.virada["para"], lado * escala))
+            except GLib.Error:
+                return False
+        t = (GLib.get_monotonic_time() - self.vira_t0) / 1e6 - self.VIRA_ESPERA
+        u = min(max(t / self.VIRA_DURA, 0), 1)
+        fi = math.pi * (1 - math.cos(math.pi * u)) / 2  # começa e termina devagar
+        pb = self.faces[2 if fi > math.pi / 2 else 1]
+        cr.translate(lado / 2, lado / 2)
+        cr.scale(max(abs(math.cos(fi)), 0.004) / escala, 1 / escala)  # gira em torno do eixo vertical
         Gdk.cairo_set_source_pixbuf(cr, pb, -pb.get_width() / 2, -pb.get_height() / 2)
         cr.paint()
         return False
@@ -355,9 +624,11 @@ class Conteudo(Gtk.Overlay):
             baixados = GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_DOWNLOAD)
             dialogo.set_current_folder(baixados or str(Path.home()))
         else:
+            varios = pedido.get("varios")  # as fotos do CD: o leitor também aceita WebP
+            dialogo.set_select_multiple(bool(varios))
             filtro = Gtk.FileFilter()
-            filtro.set_name("Imagens (JPEG, PNG)")
-            for tipo in ("image/jpeg", "image/png"):
+            filtro.set_name("Imagens (JPEG, PNG, WebP)" if varios else "Imagens (JPEG, PNG)")
+            for tipo in ("image/jpeg", "image/png") + (("image/webp",) if varios else ()):
                 filtro.add_mime_type(tipo)
             dialogo.add_filter(filtro)
             imagens = GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_PICTURES)
@@ -365,8 +636,9 @@ class Conteudo(Gtk.Overlay):
                 dialogo.set_current_folder(imagens)
 
         def resposta(d, r):
-            caminho = d.get_filename() if r == Gtk.ResponseType.ACCEPT else None
-            self.manda(arquivo={"id": pedido.get("id"), "caminho": caminho})
+            caminhos = list(d.get_filenames() or []) if r == Gtk.ResponseType.ACCEPT else []
+            self.manda(arquivo={"id": pedido.get("id"), "caminho": caminhos[0] if caminhos else None,
+                                "caminhos": caminhos})
             d.destroy()
             self.dialogo = None
         dialogo.connect("response", resposta)

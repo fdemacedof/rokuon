@@ -257,7 +257,16 @@ def le_indice(Gst):
     roda(Gst, f"cdparanoiasrc device={DEV} track=1 num-buffers=1 ! fakesink", ao_receber_tags=tags)
     if len(achado) < 2:
         raise Erro("índice do CD ilegível.")
+    INDICE["toc"] = toc_mb(achado["musicbrainz-discid-full"])
     return achado["musicbrainz-discid"], duracoes(achado["musicbrainz-discid-full"])
+
+
+INDICE = {}  # o índice do último CD lido, como o MusicBrainz pede para associar o disco a uma edição
+
+
+def toc_mb(full):
+    """'01 0B FIM INI1 ...' (hex) -> '1+11+FIM+INI1+...' (decimal), o toc do link de associar."""
+    return "+".join(str(int(x, 16)) for x in full.split())
 
 
 def duracoes(full):
@@ -457,7 +466,9 @@ def grava_faixa(Gst, fonte, destino, alb, n, total, ao_andar=None):
         poe(Gst.TAG_ARTIST, artista or alb["artista"])
         poe(Gst.TAG_ALBUM_ARTIST, alb["artista"])
         poe(Gst.TAG_ALBUM, alb["album"])
-        poe(Gst.TAG_ENCODED_BY, "ROKUON")  # o catálogo marca com ● o que foi gravado aqui
+        poe(Gst.TAG_ENCODED_BY, "ROKUON")  # o catálogo marca com 主 o que foi gravado aqui
+        # o flacenc não leva o TAG_ENCODED_BY para o FLAC: vai como comentário
+        t.add_value(Gst.TagMergeMode.APPEND, Gst.TAG_EXTENDED_COMMENT, "ENCODED-BY=ROKUON")
         if re.match(r"\d{4}", alb["data"]):
             poe(Gst.TAG_DATE_TIME, Gst.DateTime.new_y(int(alb["data"][:4])))
         # a interface acha a ficha técnica por aqui (tag registrada pela libgsttag do flacenc)
@@ -504,7 +515,7 @@ def cmd_faixas(a):
     _, discid, durs, lista = le_album(a)
     lista = lista or [album_manual(discid, durs)]
     if JSON:
-        evento("faixas", duracoes=durs, edicoes=lista, discid=discid)
+        evento("faixas", duracoes=durs, edicoes=lista, discid=discid, toc=INDICE.get("toc"))
         return
     for alb in lista:
         print(f"{alb['artista']} - {alb['album']} {alb['data']}")
@@ -528,7 +539,13 @@ def numeros(texto, validos, oque):
 
 def cmd_rip_cd(a):
     Gst, discid, durs, lista = le_album(a)
-    if lista and a.edicao:
+    if a.edicao_json:  # edição achada fora do disc ID (pela foto): vem pronta da interface
+        try:
+            alb = json.loads(a.edicao_json)
+            alb["faixas"] = {int(n): tuple(v) for n, v in alb["faixas"].items()}
+        except (ValueError, KeyError, TypeError, AttributeError):
+            raise Erro("edição inválida.")
+    elif lista and a.edicao:
         if not 1 <= a.edicao <= len(lista):
             raise Erro(f"edição inválida: há {len(lista)}.")
         alb = lista[a.edicao - 1]
@@ -752,6 +769,9 @@ def biblioteca(raiz=None):
                 "artista": tags.get("ARTIST", ""),
                 "cred": creditos_tags(tags),
             })
+            if re.fullmatch(r"[A-Z]", tags.get("LADO", "")):  # lado de vinil, gravado inteiro
+                faixas[-1]["lado"] = tags["LADO"]
+                faixas[-1]["marcas"] = marcas_cue(tags.get("CUESHEET", ""), faixas[-1]["dur"])
         if not faixas:
             continue
         faixas.sort(key=lambda x: (x["disco"], x["n"], x["arq"]))
@@ -772,10 +792,568 @@ def biblioteca(raiz=None):
             # o "↓ gravar" sempre deixou (rips de outros programas não costumam ter os dois)
             "gravado": tags0.get("ENCODED-BY") == "ROKUON" or bool(tags0.get("DISCID") and tags0.get("MUSICBRAINZ_DISCID")),
             "catalogo": tags0.get("CATALOGNUMBER", ""),
+            "vinil": any(f.get("lado") for f in faixas),
             "faixas": faixas,
         })
     saida.sort(key=lambda a: (a["artista"].casefold(), a["ano"] or "9999", a["album"].casefold()))
     return saida
+
+
+# ---------- vinil: cada lado é um FLAC inteiro, com as músicas marcadas num CUESHEET ----------
+
+def cue_tempo(seg):
+    q = round(seg * 75)  # quadros de CD: 75 por segundo
+    return f"{q // 4500:02d}:{q // 75 % 60:02d}:{q % 75:02d}"
+
+
+def cue_lado(arq, artista, album, marcas):
+    """CUESHEET de um lado: as músicas como marcas de tempo, sem cortar o arquivo (vai na tag
+    CUESHEET do FLAC, que outros tocadores também leem). marcas: [{pos, titulo, artista, t}]."""
+    aspas = lambda s: '"' + str(s).replace('"', "'") + '"'
+    linhas = [f"PERFORMER {aspas(artista)}", f"TITLE {aspas(album)}", f"FILE {aspas(arq)} WAVE"]
+    for k, m in enumerate(marcas, 1):
+        linhas += [f"  TRACK {k:02d} AUDIO", f"    TITLE {aspas(m['titulo'])}"]
+        if m.get("artista"):
+            linhas.append(f"    PERFORMER {aspas(m['artista'])}")
+        if m.get("pos"):
+            linhas.append(f"    REM POSICAO {m['pos']}")
+        linhas.append(f"    INDEX 01 {cue_tempo(m['t'])}")
+    return "\n".join(linhas)
+
+
+def marcas_cue(texto, dur=0):
+    """CUESHEET -> [{pos, titulo, artista, t, dur}], em ordem de tempo."""
+    marcas, atual = [], None
+    for linha in texto.splitlines():
+        partes = linha.strip().split(None, 1)
+        if not partes:
+            continue
+        cmd, resto = partes[0].upper(), (partes[1] if len(partes) > 1 else "")
+        valor = resto.strip().strip('"')
+        if cmd == "TRACK":
+            atual = {"pos": "", "titulo": "", "artista": "", "t": None}
+            marcas.append(atual)
+        elif atual is None:
+            continue
+        elif cmd == "TITLE":
+            atual["titulo"] = valor
+        elif cmd == "PERFORMER":
+            atual["artista"] = valor
+        elif cmd == "REM" and resto.upper().startswith("POSICAO "):
+            atual["pos"] = resto.split(None, 1)[1].strip()
+        elif cmd == "INDEX" and resto.split()[:1] == ["01"]:
+            m = re.fullmatch(r"(\d+):(\d\d):(\d\d)", resto.split()[-1])
+            if m:
+                atual["t"] = int(m[1]) * 60 + int(m[2]) + int(m[3]) / 75
+    marcas = sorted((m for m in marcas if m["t"] is not None), key=lambda m: m["t"])
+    for k, m in enumerate(marcas):
+        fim = marcas[k + 1]["t"] if k + 1 < len(marcas) else dur
+        m["dur"] = max(fim - m["t"], 0)
+        m["titulo"] = m["titulo"] or f"Faixa {k + 1}"
+    return marcas
+
+
+def svg_lado(letra, selo="#e0523f"):
+    """Um lado do disco de vinil: sulcos, o selo com a letra do lado e o furo."""
+    sulcos = "".join(f'<circle cx="64" cy="64" r="{r}" fill="none" stroke="{"#2d2d2d" if r % 2 else "#222"}" '
+                     f'stroke-width="0.7"/>' for r in range(28, 61, 2))
+    return (f'<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">'
+            f'<circle cx="64" cy="64" r="62" fill="#111" stroke="#4a4a4a" stroke-width="1.2"/>{sulcos}'
+            # o brilho da luz nos sulcos, em dois gomos opostos
+            f'<path d="M64 64 L{64 + 60 * math.cos(-1.1):.1f} {64 + 60 * math.sin(-1.1):.1f} A60 60 0 0 1 '
+            f'{64 + 60 * math.cos(-0.55):.1f} {64 + 60 * math.sin(-0.55):.1f} Z" fill="#fff" fill-opacity="0.09"/>'
+            f'<path d="M64 64 L{64 + 60 * math.cos(2.04):.1f} {64 + 60 * math.sin(2.04):.1f} A60 60 0 0 1 '
+            f'{64 + 60 * math.cos(2.59):.1f} {64 + 60 * math.sin(2.59):.1f} Z" fill="#fff" fill-opacity="0.09"/>'
+            f'<circle cx="64" cy="64" r="24" fill="{selo}"/>'
+            f'<text x="64" y="53" text-anchor="middle" font-family="DejaVu Sans" font-weight="bold" '
+            f'font-size="7" fill="#fff" letter-spacing="1">LADO</text>'
+            f'<text x="64" y="84" text-anchor="middle" font-family="DejaVu Sans" font-weight="bold" '
+            f'font-size="19" fill="#fff">{letra}</text>'
+            f'<circle cx="64" cy="64" r="2" fill="#111"/></svg>')
+
+
+def svg_disco_liso():
+    """O disco de vinil sem selo e sem brilho: o que gira no player (a arte do selo e o brilho,
+    que fica parado como a luz da sala, vão por cima)."""
+    sulcos = "".join(f'<circle cx="64" cy="64" r="{r}" fill="none" stroke="{"#2d2d2d" if r % 2 else "#222"}" '
+                     f'stroke-width="0.7"/>' for r in range(28, 61, 2))
+    return (f'<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">'
+            f'<circle cx="64" cy="64" r="62" fill="#111" stroke="#4a4a4a" stroke-width="1.2"/>{sulcos}</svg>')
+
+
+def svg_brilho():
+    gomo = lambda a, b: (f'<path d="M64 64 L{64 + 60 * math.cos(a):.1f} {64 + 60 * math.sin(a):.1f} A60 60 0 0 1 '
+                         f'{64 + 60 * math.cos(b):.1f} {64 + 60 * math.sin(b):.1f} Z" fill="#fff" fill-opacity="0.09"/>')
+    return (f'<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">'
+            f'{gomo(-1.1, -0.55)}{gomo(2.04, 2.59)}<circle cx="64" cy="64" r="24.5" fill="#000" fill-opacity="0"/></svg>')
+
+
+def disco_vinil(selo, lado=1024):
+    """O disco que gira no player de um vinil, com a arte no selo (a foto do selo, se houver;
+    senão a capa): (PNG do disco, PNG do brilho), guardados no cache."""
+    import hashlib
+    from PIL import Image, ImageDraw, ImageOps
+    pasta = CACHE / "vinil"
+    pasta.mkdir(parents=True, exist_ok=True)
+    try:
+        versao = os.path.getmtime(selo) if selo else 0
+    except OSError:
+        selo, versao = None, 0
+    nome = hashlib.sha1(f"{selo}|{versao}|{lado}|1".encode()).hexdigest()[:16]
+    arq, brilho = pasta / f"disco-{nome}.png", pasta / f"brilho-{lado}.png"
+    if not arq.exists():
+        base = imagem_svg(svg_disco_liso(), lado)
+        r = round(lado * 24 / 128)  # o selo do mesmo tamanho do da virada
+        if selo:
+            arte = ImageOps.fit(Image.open(selo).convert("RGBA"), (2 * r, 2 * r))
+        else:
+            arte = Image.new("RGBA", (2 * r, 2 * r), "#e0523f")
+        mascara = Image.new("L", (8 * r, 8 * r), 0)  # desenhada grande e reduzida: borda lisa
+        ImageDraw.Draw(mascara).ellipse((0, 0, 8 * r - 1, 8 * r - 1), fill=255)
+        base.paste(arte, (lado // 2 - r, lado // 2 - r), mascara.resize((2 * r, 2 * r), Image.LANCZOS))
+        furo = round(lado * 2 / 128)
+        ImageDraw.Draw(base).ellipse((lado // 2 - furo, lado // 2 - furo, lado // 2 + furo, lado // 2 + furo),
+                                     fill="#111")
+        parcial = arq.with_name(arq.name + ".part.png")
+        base.save(parcial)
+        parcial.rename(arq)
+    if not brilho.exists():
+        imagem_svg(svg_brilho(), lado).save(brilho)
+    return str(arq), str(brilho)
+
+
+def imagem_svg(svg, lado):
+    """SVG (texto) -> imagem RGBA do PIL, de lado x lado pixels."""
+    import gi
+    gi.require_version("GdkPixbuf", "2.0")
+    from gi.repository import GdkPixbuf
+    from PIL import Image
+    ld = GdkPixbuf.PixbufLoader.new_with_type("svg")
+    ld.set_size(lado, lado)
+    ld.write(svg.encode())
+    ld.close()
+    pb = ld.get_pixbuf()
+    tipo = "RGBA" if pb.get_has_alpha() else "RGB"
+    return Image.frombuffer(tipo, (pb.get_width(), pb.get_height()), pb.get_pixels(), "raw", tipo,
+                            pb.get_rowstride(), 1).convert("RGBA")
+
+
+def quadros_virada(de, para, larg, alt, fundo, n=14, modo="sextantes"):
+    """O disco virando do lado `de` para o lado `para`, em n quadros de blocos; o último é o
+    disco parado no lado novo. Gira em torno do eixo vertical: encolhe, troca de face, abre."""
+    from PIL import Image
+    sx, sy = (2, 3) if modo == "sextantes" else (1, 2)
+    lado = max(larg * sx, alt * sy) * 4
+    faces = (imagem_svg(svg_lado(de), lado), imagem_svg(svg_lado(para), lado))
+    quadros = []
+    for k in range(n):
+        fi = math.pi * k / (n - 1)
+        face = faces[fi > math.pi / 2]
+        w = max(1, round(lado * abs(math.cos(fi))))
+        base = Image.new("RGB", (lado, lado), fundo)
+        estreita = face.resize((w, lado), Image.LANCZOS)
+        base.paste(estreita, ((lado - w) // 2, 0), mask=estreita.split()[3])
+        quadros.append(desenha_imagem(base, larg, alt, modo))
+    return quadros
+
+
+# ---------- vinil: gravar um lado pela interface de áudio ----------
+
+PASSO_NIVEL = 0.1  # segundos entre as medidas de nível (o medidor da tela e a análise depois)
+
+
+def _numeros(txt, campo):
+    """Os números de um campo GValueArray no texto de uma estrutura do GStreamer."""
+    m = re.search(campo + r"=\(GValueArray\)<([^>]*)>", txt)
+    try:
+        valores = [float(x) for x in m[1].split(",")] if m else []
+    except ValueError:
+        return []
+    # silêncio digital vem como -inf (às vezes nan): vira o piso da escala
+    return [v if math.isfinite(v) else -120.0 for v in valores]
+
+
+def cmd_entradas(a):
+    lista = plat.entradas_audio()
+    if JSON:
+        evento("entradas", entradas=lista)
+        return
+    for e in lista:
+        print(f"{e['id']:28} {e['nome']}  ({'/'.join(map(str, e['bits']))} bits, "
+              f"{', '.join(f'{t / 1000:g}' for t in e['taxas'])} kHz)")
+
+
+def cmd_grava_vinil(a):
+    """Mede o nível da entrada e, com --saida, grava em FLAC até receber 'para' no stdin (ou um
+    SIGTERM). Eventos: nivel {pico, rms, seg, clipes} a cada 0,1 s; gravado {arq, seg, clipes}.
+    As medidas ficam também em <saida>.niveis.json, para cortar o silêncio e achar as músicas."""
+    Gst = inicia_gst()
+    from gi.repository import GLib
+    if a.saida:
+        exige_espaco(Path(a.saida).parent, int(a.taxa * 2 * (a.bits // 8) * 1800 * 0.7))  # meia hora
+    formato = "S16LE" if a.bits == 16 else "(string){S24LE,S32LE,S24_32LE}"
+    filtro = "" if a.sem_subsonico else "audiocheblimit mode=high-pass cutoff=20 poles=4 ! "
+    saida = (f"audioconvert ! audio/x-raw,format={'S16LE' if a.bits == 16 else 'S24LE'} ! flacenc ! "
+             f"filesink name=saida" if a.saida else "fakesink sync=false")
+    if a.entrada.startswith("arquivo:"):  # testes: um arquivo no lugar da interface, lido sem esperar
+        origem = f"filesrc location={json.dumps(a.entrada[8:])} ! decodebin ! audioconvert ! audioresample ! " \
+                 f"audio/x-raw,rate={a.taxa},channels=2"
+    else:
+        origem = f"{plat.fonte_entrada(a.entrada)} ! audio/x-raw,format={formato},rate={a.taxa},channels=2"
+    p = Gst.parse_launch(f"{origem} ! audioconvert ! audio/x-raw,format=F32LE ! {filtro}"
+                         f"level name=nivel interval={int(PASSO_NIVEL * Gst.SECOND)} ! {saida}")
+    if a.saida:
+        p.get_by_name("saida").set_property("location", a.saida)
+    estado = {"rms": [], "pico": [], "clipes": 0, "parando": False, "erro": None}
+    laco = GLib.MainLoop()
+
+    def para(*_):
+        if estado["parando"]:
+            return False
+        estado["parando"] = True
+        if a.saida:
+            p.send_event(Gst.Event.new_eos())  # o flacenc fecha o arquivo direito
+        else:
+            laco.quit()
+        return False
+
+    def mensagem(_, m):
+        if m.type == Gst.MessageType.ELEMENT and m.get_structure() and m.get_structure().get_name() == "level":
+            txt = m.get_structure().to_string()
+            pico, rms = _numeros(txt, "peak"), _numeros(txt, "rms")
+            if not pico:
+                return
+            estado["clipes"] += any(v > -0.1 for v in pico)
+            estado["rms"].append(round(max(rms), 1))
+            estado["pico"].append(round(max(pico), 1))
+            evento("nivel", pico=[round(v, 1) for v in pico], rms=[round(v, 1) for v in rms],
+                   seg=round(len(estado["rms"]) * PASSO_NIVEL, 1), clipes=estado["clipes"])
+        elif m.type == Gst.MessageType.EOS:
+            laco.quit()
+        elif m.type == Gst.MessageType.ERROR:
+            erro = m.parse_error()[0].message
+            estado["erro"] = ("a entrada está sendo usada por outro programa." if "busy" in erro.lower()
+                              else f"a entrada não aceita {a.bits} bits / {a.taxa / 1000:g} kHz."
+                              if "negotiat" in erro.lower() else erro)
+            laco.quit()
+
+    def entrada(_, cond):
+        linha = sys.stdin.readline() if cond & GLib.IO_IN else ""
+        if not linha or linha.strip() == "para":
+            para()
+            return False
+        return True
+
+    bus = p.get_bus()
+    bus.add_signal_watch()
+    bus.connect("message", mensagem)
+    GLib.io_add_watch(GLib.IOChannel.unix_new(0), GLib.PRIORITY_DEFAULT, GLib.IO_IN | GLib.IO_HUP, entrada)
+    try:  # PyGObject novo: GLibUnix; antigo: GLib.unix_signal_add
+        import gi
+        gi.require_version("GLibUnix", "2.0")
+        from gi.repository import GLibUnix
+        sinal = GLibUnix.signal_add
+    except (ValueError, ImportError):
+        sinal = GLib.unix_signal_add
+    for s in (signal.SIGTERM, signal.SIGINT):
+        sinal(GLib.PRIORITY_DEFAULT, s, para)
+    p.set_state(Gst.State.PLAYING)
+    try:
+        laco.run()
+    finally:
+        p.set_state(Gst.State.NULL)
+    if estado["erro"]:
+        raise Erro(estado["erro"])
+    if a.saida:
+        seg = len(estado["rms"]) * PASSO_NIVEL
+        Path(a.saida + ".niveis.json").write_text(json.dumps(
+            {"passo": PASSO_NIVEL, "rms": estado["rms"], "pico": estado["pico"]}))
+        if JSON:
+            evento("gravado", arq=a.saida, seg=seg, clipes=estado["clipes"])
+        else:
+            print(f"\n{a.saida}: {mmss(seg)}, {estado['clipes']} momentos com clipe")
+
+
+def corte_vinil(rms, passo=PASSO_NIVEL):
+    """(início, fim) do lado gravado, em segundos. Começa logo antes de a agulha arranhar o
+    disco: o sulco de entrada é curto e fica inteiro (pelo nível, o chiado dele e uma
+    introdução baixinha não se distinguem, e cortar música é pior). Termina 5 s depois da
+    última música, ou quando a agulha sobe: o sulco final gira até alguém levantar o braço.
+
+    O piso é o segundo mais quieto da gravação (não uma porcentagem: num disco denso, o
+    silêncio antes da agulha é menos de 1% do lado). Em medianas de 1 s, para um estalo não
+    contar como começo nem um vão curto da música contar como fim."""
+    janela = int(1 / passo)
+    if len(rms) < 5 * janela:
+        return 0, len(rms) * passo
+    medianas = [sorted(rms[k:k + janela])[janela // 2] for k in range(len(rms) - janela + 1)]
+    piso = min(medianas)
+    musica = sorted(rms)[int(len(rms) * 0.7)]  # 70% do tempo é música
+    if musica - piso < 25:  # sem silêncio nenhum: a agulha já estava no disco
+        return 0, len(rms) * passo
+    agulha = piso + 20  # a agulha no sulco: chiado bem acima do silêncio da entrada
+    som = max(musica - 15, agulha)  # música: perto do nível de sempre do disco
+
+    def primeiro(seq, limiar):
+        return next((k for k, v in enumerate(seq) if v > limiar), None)
+    a_ini, a_fim = primeiro(medianas, agulha), primeiro(medianas[::-1], agulha)
+    s_fim = primeiro(medianas[::-1], som)
+    if a_ini is None or s_fim is None:
+        return 0, len(rms) * passo
+    total = len(rms) * passo
+    fim_musica = total - s_fim * passo
+    ini = max(a_ini * passo - 0.3, 0)
+    fim = min(total - a_fim * passo + 0.5, fim_musica + 5, total)
+    return round(ini, 1), round(fim, 1)
+
+
+def lacunas_vinil(rms, ini, fim, passo=PASSO_NIVEL):
+    """Os silêncios entre as músicas (no vinil, o sulco sem música): [(onde a música seguinte
+    começa, em s; fundura do silêncio em dB)]."""
+    trecho = rms[int(ini / passo):int(fim / passo)]
+    if not trecho:
+        return []
+    ordenado = sorted(trecho)
+    musica = ordenado[len(ordenado) // 2]
+    limiar = musica - 15
+    lacunas, comeco = [], None
+    for k, v in enumerate(trecho + [musica]):
+        if v < limiar and comeco is None:
+            comeco = k
+        elif v >= limiar and comeco is not None:
+            if (k - comeco) * passo >= 0.6:  # menos que isso é só uma pausa dentro da música
+                fundo = min(trecho[comeco:k])
+                lacunas.append((ini + max(k * passo - 0.3, (comeco + k) / 2 * passo), musica - fundo))
+            comeco = None
+    return lacunas
+
+
+def marcas_vinil(faixas, dur, lacunas):
+    """Onde começa cada música do lado: pelas durações da ficha (ajustadas à duração gravada,
+    que muda com a rotação do toca-discos), cada uma puxada para o silêncio mais perto; sem
+    durações, pelos silêncios mais fundos. faixas: [{pos, titulo, artista, dur}]."""
+    if not faixas:
+        return []
+    n = len(faixas)
+    # a agulha descendo e o sulco final não separam músicas
+    lacunas = [(c, f) for c, f in lacunas if 5 < c < dur - 5]
+    total = sum(f.get("dur") or 0 for f in faixas)
+    if all(f.get("dur") for f in faixas) and 0.8 < dur / total < 1.25:  # a ficha bate com o lado gravado
+        escala = dur / total
+        esperados, t = [], 0.0
+        for f in faixas[:-1]:
+            t += f["dur"] * escala
+            esperados.append(t)
+        inicios = [0.0]
+        for e in esperados:
+            perto = [c for c, _ in lacunas if abs(c - e) <= 15 and c > inicios[-1] + 5]
+            inicios.append(min(perto, key=lambda c: abs(c - e)) if perto else e)
+    else:
+        fundas = sorted(sorted(lacunas, key=lambda x: -x[1])[:n - 1])
+        if len(fundas) == n - 1:
+            inicios = [0.0] + [c for c, _ in fundas]
+        else:  # sem silêncios que bastem: divide igual
+            inicios = [dur * k / n for k in range(n)]
+    return [{"pos": f.get("pos", ""), "titulo": f.get("titulo", "") or f"Faixa {k + 1}",
+             "artista": f.get("artista", ""), "t": round(t, 2)} for k, (f, t) in enumerate(zip(faixas, inicios))]
+
+
+def niveis_arquivo(Gst, arq, ao_andar=None):
+    """O nível (RMS em dB, o canal mais alto) de um FLAC a cada PASSO_NIVEL segundos."""
+    p = Gst.parse_launch("filesrc name=origem ! flacparse ! flacdec name=fonte ! audioconvert ! "
+                         f"audio/x-raw,format=F32LE ! level interval={int(PASSO_NIVEL * 1e9)} ! fakesink sync=false")
+    p.get_by_name("origem").set_property("location", str(arq))
+    rms = []
+    bus = p.get_bus()
+    p.set_state(Gst.State.PLAYING)
+    try:
+        while True:
+            m = bus.timed_pop_filtered(Gst.SECOND // 4, Gst.MessageType.ELEMENT | Gst.MessageType.ERROR
+                                       | Gst.MessageType.EOS)
+            if m is None:
+                continue
+            if m.type == Gst.MessageType.ERROR:
+                raise Erro(m.parse_error()[0].message)
+            if m.type == Gst.MessageType.EOS:
+                return rms
+            txt = m.get_structure().to_string()
+            if txt.startswith("level"):
+                v = _numeros(txt, "rms")
+                if v:
+                    rms.append(round(max(v), 1))
+                    if ao_andar:
+                        ao_andar(len(rms) * PASSO_NIVEL)
+    finally:
+        p.set_state(Gst.State.NULL)
+
+
+def cmd_recorta_lado(a):
+    """Tira o silêncio antes de a agulha descer e depois da última música de lados que já estão
+    no catálogo (gravados antes do corte atual): recodifica sem perda, adianta as marcas das
+    músicas e manda o arquivo antigo para a lixeira."""
+    Gst = inicia_gst()
+    arqs = []
+    for x in a.lados:
+        x = Path(x)
+        arqs += sorted(x.glob("Lado *.flac")) if x.is_dir() else [x]
+    if not arqs:
+        raise Erro("nenhum lado de vinil (Lado X.flac) aí.")
+    cortados = 0
+    prog = Progresso(len(arqs) * 2)
+    prog.de = len(arqs)
+    for prog.n, arq in enumerate(arqs, 1):
+        try:
+            tags, dur = abre_flac(arq)
+        except (OSError, ValueError, IndexError):
+            raise Erro(f"{arq.name} não é um FLAC que dê para abrir.")
+        if not tags.get("LADO"):
+            avisa(f"{arq.name}: não é um lado de vinil gravado pelo ROKUON.")
+            continue
+        prog.item = f"lado {tags['LADO']}: medindo"
+        base = 2 * (prog.n - 1)
+        prog.mostra(base, 0)
+        # a medida roda em outro processo: depois de um pipeline com o level, o flacenc do mesmo
+        # processo quebra (gst_audio_encoder_finish_frame: code should not be reached)
+        r = subprocess.run([sys.executable, str(Path(__file__).resolve()), "niveis", str(arq)],
+                           capture_output=True, text=True, env={**os.environ, "DISCO_JSON": "0"})
+        try:
+            rms = json.loads(r.stdout)["rms"]
+        except (ValueError, KeyError):
+            raise Erro(f"não deu para medir o {arq.name}.")
+        ini, fim = corte_vinil(rms)
+        fim = min(fim, dur)
+        if ini < 0.5 and dur - fim < 1:
+            avisa(f"lado {tags['LADO']}: já está sem silêncio nas pontas.")
+            continue
+        marcas = []
+        for m in marcas_cue(tags.get("CUESHEET", ""), dur):
+            if m["t"] < fim - ini:
+                marcas.append({**m, "t": max(m["t"] - ini, 0)})
+        if marcas:
+            marcas[0]["t"] = 0
+        temp = arq.with_name(f".{arq.name}.recorte")
+        prog.item = f"lado {tags['LADO']}: cortando"
+
+        def prepara(p):
+            p.get_by_name("origem").set_property("location", str(arq))
+            p.get_by_name("saida").set_property("location", str(temp))
+            t = Gst.TagList.new_empty()
+            for k, v in tags.items():
+                if k not in ("CUESHEET", "ENCODER"):
+                    t.add_value(Gst.TagMergeMode.APPEND, Gst.TAG_EXTENDED_COMMENT, f"{k}={v}")
+            if marcas:
+                cue = cue_lado(arq.name, tags.get("ARTIST", ""), tags.get("ALBUM", ""), marcas)
+                t.add_value(Gst.TagMergeMode.APPEND, Gst.TAG_EXTENDED_COMMENT, f"CUESHEET={cue}")
+            enc = p.get_by_name("enc")
+            enc.merge_tags(t, Gst.TagMergeMode.REPLACE_ALL)
+            enc.set_tag_merge_mode(Gst.TagMergeMode.KEEP_ALL)  # só estas: as do arquivo de origem duplicariam
+            p.set_state(Gst.State.PAUSED)
+            p.get_state(Gst.CLOCK_TIME_NONE)
+            p.seek(1.0, Gst.Format.TIME, Gst.SeekFlags.FLUSH | Gst.SeekFlags.ACCURATE,
+                   Gst.SeekType.SET, int(ini * Gst.SECOND), Gst.SeekType.SET, int(fim * Gst.SECOND))
+        try:
+            roda(Gst, "filesrc name=origem ! flacparse ! flacdec name=fonte ! audioconvert ! flacenc name=enc ! "
+                      "filesink name=saida async=false", prepara,
+                 ao_andar=lambda seg: prog.mostra(base + 1 + max(seg - ini, 0) / max(fim - ini, 1),
+                                                  max(seg - ini, 0) / max(fim - ini, 1)))
+            novas, nova_dur = abre_flac(temp)
+            if abs(nova_dur - (fim - ini)) > 1 or novas.get("LADO") != tags["LADO"]:
+                raise Erro(f"o corte do lado {tags['LADO']} não saiu certo; o arquivo ficou como estava.")
+        except (Erro, OSError, ValueError, IndexError) as e:
+            temp.unlink(missing_ok=True)
+            raise e if isinstance(e, Erro) else Erro(f"o corte do lado {tags['LADO']} falhou.")
+        erro = plat.lixeira(arq)
+        if erro:
+            temp.unlink(missing_ok=True)
+            raise Erro(f"{arq.name} não foi para a lixeira ({erro}); nada mudou.")
+        temp.rename(arq)
+        cortados += 1
+        avisa(f"lado {tags['LADO']}: {mmss(ini)} a menos no começo e {mmss(dur - fim)} no fim; "
+              f"agora {mmss(fim - ini)}. o antigo está na lixeira.")
+    prog.fim()
+    termina(f"{cortados} lado{'s' * (cortados != 1)} cortado{'s' * (cortados != 1)}.", caminho=str(arqs[0].parent))
+
+
+def cmd_finaliza_vinil(a):
+    """Os lados gravados viram o álbum na pasta de músicas: cada lado inteiro em FLAC, sem o
+    silêncio das pontas, com as tags e as músicas marcadas no CUESHEET; e a capa."""
+    try:
+        d = json.loads(Path(a.ficha).read_text())
+    except (OSError, ValueError):
+        raise Erro("ficha do vinil ilegível.")
+    Gst = inicia_gst()
+    nome = nome_seguro(d["album"]) + (f" ({d['ano']})" if d.get("ano") else "")
+    pasta = Path(a.pasta or pasta_xdg("MUSIC")) / nome_seguro(d["artista"]) / nome
+    pasta.mkdir(parents=True, exist_ok=True)
+    lados = d["lados"]
+    total = 0.0
+    planos = []
+    for k, lado in enumerate(lados, 1):
+        try:
+            niv = json.loads(Path(lado["arq"] + ".niveis.json").read_text())
+        except (OSError, ValueError):
+            niv = {"rms": [], "passo": PASSO_NIVEL}
+        try:
+            _, dur = abre_flac(lado["arq"])
+        except (OSError, ValueError, IndexError):
+            raise Erro(f"o lado {lado['lado']} não foi gravado direito ({Path(lado['arq']).name}).")
+        ini, fim = corte_vinil(niv["rms"], niv["passo"]) if d.get("cortar", True) else (0, dur)
+        fim = min(fim, dur)
+        marcas = marcas_vinil(lado.get("faixas") or [], fim - ini,
+                              [(c - ini, f) for c, f in lacunas_vinil(niv["rms"], ini, fim, niv["passo"])])
+        planos.append((k, lado, ini, fim, marcas))
+        total += fim - ini
+    prog, feito = Progresso(total), 0.0
+    prog.de = len(planos)
+    for prog.n, (k, lado, ini, fim, marcas) in enumerate(planos, 1):
+        arq = pasta / f"Lado {lado['lado']}.flac"
+        prog.item = f"lado {lado['lado']}"
+        cue = cue_lado(arq.name, d["artista"], d["album"], marcas) if marcas else ""
+
+        def prepara(p, lado=lado, k=k, cue=cue, arq=arq, ini=ini, fim=fim):
+            p.get_by_name("origem").set_property("location", lado["arq"])
+            p.get_by_name("saida").set_property("location", str(arq))
+            t = Gst.TagList.new_empty()
+            for tag, v in ((Gst.TAG_TITLE, f"Lado {lado['lado']}"), (Gst.TAG_ARTIST, d["artista"]),
+                           (Gst.TAG_ALBUM_ARTIST, d["artista"]), (Gst.TAG_ALBUM, d["album"]),
+                           (Gst.TAG_ENCODED_BY, "ROKUON")):
+                t.add_value(Gst.TagMergeMode.REPLACE, tag, v)
+            if re.match(r"\d{4}", d.get("ano", "")):
+                t.add_value(Gst.TagMergeMode.REPLACE, Gst.TAG_DATE_TIME, Gst.DateTime.new_y(int(d["ano"][:4])))
+            if d.get("mbid") and Gst.tag_exists("musicbrainz-albumid"):
+                t.add_value(Gst.TagMergeMode.REPLACE, "musicbrainz-albumid", d["mbid"])
+            for tag, v in ((Gst.TAG_TRACK_NUMBER, k), (Gst.TAG_TRACK_COUNT, len(lados)),
+                           (Gst.TAG_ALBUM_VOLUME_NUMBER, (k + 1) // 2), (Gst.TAG_ALBUM_VOLUME_COUNT, (len(lados) + 1) // 2)):
+                t.add_value(Gst.TagMergeMode.REPLACE, tag, uint(Gst, v))
+            extras = [f"LADO={lado['lado']}", "MEDIA=Vinyl", "ENCODED-BY=ROKUON"] + ([f"CUESHEET={cue}"] if cue else []) \
+                + ([f"LABEL={d['selo']}"] if d.get("selo") else []) \
+                + ([f"CATALOGNUMBER={d['catalogo']}"] if d.get("catalogo") else [])
+            for x in extras:
+                t.add_value(Gst.TagMergeMode.APPEND, Gst.TAG_EXTENDED_COMMENT, x)
+            enc = p.get_by_name("enc")
+            enc.merge_tags(t, Gst.TagMergeMode.REPLACE)
+            enc.set_tag_merge_mode(Gst.TagMergeMode.KEEP)
+            # só o trecho com música: a busca com início e fim antes de tocar
+            p.set_state(Gst.State.PAUSED)
+            p.get_state(Gst.CLOCK_TIME_NONE)
+            p.seek(1.0, Gst.Format.TIME, Gst.SeekFlags.FLUSH | Gst.SeekFlags.ACCURATE,
+                   Gst.SeekType.SET, int(ini * Gst.SECOND), Gst.SeekType.SET, int(fim * Gst.SECOND))
+
+        def anda(seg, feito=feito, ini=ini, fim=fim):
+            prog.mostra(feito + max(seg - ini, 0), max(seg - ini, 0) / max(fim - ini, 1))
+        # async=false: o flacenc segura o começo do arquivo, e o filesink esperaria por ele para sempre
+        # depois da busca (preroll)
+        roda(Gst, "filesrc name=origem ! flacparse ! flacdec name=fonte ! audioconvert ! flacenc name=enc ! "
+                  "filesink name=saida async=false", prepara, ao_andar=anda)
+        feito += fim - ini
+        avisa(f"lado {lado['lado']}: {mmss(fim - ini)}" + (f", {len(marcas)} músicas" if marcas else ""))
+    prog.fim()
+    if d.get("capa") and Path(d["capa"]).is_file() and not (pasta / "cover.jpg").exists():
+        ext = ".png" if open(d["capa"], "rb").read(4) == b"\x89PNG" else ".jpg"
+        shutil.copyfile(d["capa"], pasta / f"cover{ext}")
+    elif d.get("mbid") and not (pasta / "cover.jpg").exists():
+        baixa_capa_mb(d["mbid"], pasta / "cover.jpg")  # a capa da edição, no Cover Art Archive
+    termina(f"{len(planos)} lado{'s' * (len(planos) != 1)} no catálogo.", pasta)
 
 
 # ---------- ficha técnica (créditos do MusicBrainz) ----------
@@ -1073,6 +1651,500 @@ def cmd_ficha(a):
             print(f"  {p:<18}{v}")
 
 
+# ---------- busca por foto: capa, encarte ou o próprio CD, lidos por um modelo local ----------
+
+OLLAMA = (os.environ.get("ROKUON_OLLAMA") or "http://127.0.0.1:11434").rstrip("/")
+MODELO_VISAO = os.environ.get("ROKUON_MODELO") or "qwen3-vl:4b-instruct"
+MAX_FOTOS = 3
+FOLGA_DURACAO = 5  # diferença média, em segundos por faixa, que ainda conta como o mesmo disco
+
+PROMPT_FOTO = """As imagens são fotos de um CD de música: a capa, a contracapa, o encarte ou o próprio disco.
+
+Leia o texto impresso e extraia as informações. Copie nomes e títulos exatamente como aparecem. Não complete nem corrija nada com o que você acha que sabe. Se um campo não aparece nas fotos, use null.
+
+- "artista": quem toca ou canta (intérprete, banda, orquestra). Coletânea de vários artistas: "Vários".
+- "album": o título do disco.
+- "ano": ano com 4 dígitos (o do ℗ ou do ©).
+- "gravadora": o selo ou a gravadora.
+- "catalogo": o número de catálogo impresso (na lombada, na contracapa ou no disco).
+- "codigo_barras": só os dígitos do código de barras (EAN ou UPC), sem espaços.
+- "faixas": as faixas na ordem, cada uma com o título (sem número nem duração) e o artista da faixa quando ele aparece ao lado do título (senão null). Lista vazia se as faixas não aparecem."""
+
+PROMPT_VINIL = PROMPT_FOTO.replace(
+    "fotos de um CD de música: a capa, a contracapa, o encarte ou o próprio disco",
+    "fotos de um disco de vinil (LP ou compacto): a capa, a contracapa, o encarte ou o selo de papel "
+    "no centro do disco").replace(
+    "(senão null).", "(senão null), e a posição: lado e número como impressos (\"A1\", \"B3\"; se o selo "
+    "diz só o lado, a letra dele e a ordem: \"A1\", \"A2\"...), ou null.")
+
+_TEXTO = {"type": ["string", "null"]}
+ESQUEMA_FOTO = {
+    "type": "object",
+    "properties": {**{k: _TEXTO for k in ("artista", "album", "ano", "gravadora", "catalogo", "codigo_barras")},
+                   "faixas": {"type": "array", "items": {
+                       "type": "object", "properties": {"titulo": {"type": "string"}, "artista": _TEXTO,
+                                                        "pos": _TEXTO},
+                       "required": ["titulo", "artista", "pos"]}}},
+    "required": ["artista", "album", "ano", "gravadora", "catalogo", "codigo_barras", "faixas"],
+}
+
+
+def modelo_visao():
+    """O modelo de visão, se o Ollama está rodando e o tem instalado; senão None."""
+    try:
+        with urllib.request.urlopen(OLLAMA + "/api/tags", timeout=2) as r:
+            nomes = {m.get("name", "") for m in json.load(r).get("models", [])}
+    except (OSError, ValueError, AttributeError):
+        return None
+    return MODELO_VISAO if MODELO_VISAO in nomes or f"{MODELO_VISAO}:latest" in nomes else None
+
+
+def foto_b64(arq, lado):
+    """A foto em JPEG de até `lado` pixels, de pé (pela orientação EXIF do celular), em base64."""
+    import base64
+    import io
+    from PIL import Image, ImageOps
+    try:
+        with Image.open(arq) as img:
+            img = ImageOps.exif_transpose(img).convert("RGB")
+    except (OSError, ValueError):
+        raise Erro(f"{Path(arq).name} não é uma imagem que dê para abrir.")
+    img.thumbnail((lado, lado))
+    buf = io.BytesIO()
+    img.save(buf, "JPEG", quality=88)
+    return base64.b64encode(buf.getvalue()).decode()
+
+
+def limpa_lido(d):
+    """Resposta do modelo -> só os campos com valor, faixas como [(título, artista)]."""
+    lido = {}
+    for k in ("artista", "album", "ano", "gravadora", "catalogo", "codigo_barras"):
+        v = " ".join(str(d.get(k) or "").split())
+        if v and v.casefold() not in ("null", "none", "n/a", "desconhecido"):
+            lido[k] = v
+    if "codigo_barras" in lido:  # só vale um EAN/UPC inteiro: dígitos lidos pela metade só atrapalham
+        dig = re.sub(r"\D", "", lido.pop("codigo_barras"))
+        if len(dig) in (8, 12, 13, 14):
+            lido["codigo_barras"] = dig
+    if not re.fullmatch(r"(19|20)\d\d", lido.get("ano", "")):
+        lido.pop("ano", None)
+    faixas, posicoes = [], []
+    for f in d.get("faixas") or []:
+        if isinstance(f, dict):
+            titulo = re.sub(r"^\s*\d{1,2}\s*[.\-–)]?\s+|\s+\d{1,2}:\d\d\s*$", "", str(f.get("titulo") or "")).strip()
+            if titulo:
+                artista = " ".join(str(f.get("artista") or "").split())
+                faixas.append((titulo, "" if artista.casefold() in ("", "null", "none") else artista))
+                # "Lado A - 1", "A-1", "a1" -> "A1" (só no vinil; no CD fica vazio)
+                m = re.fullmatch(r"(?:lado\s*)?([A-La-l])\s*[-.\s]?\s*(\d{1,2})", str(f.get("pos") or "").strip())
+                posicoes.append(f"{m[1].upper()}{int(m[2])}" if m else "")
+    lido["faixas"], lido["posicoes"] = faixas, posicoes
+    return lido
+
+
+def le_fotos(arqs, prompt=PROMPT_FOTO):
+    modelo = modelo_visao()
+    if not modelo:
+        raise Erro(f"a busca por foto precisa do Ollama rodando, com o modelo {MODELO_VISAO} "
+                   f"(ollama pull {MODELO_VISAO}).")
+    lado = 1600 if len(arqs) == 1 else 1280  # várias fotos grandes não cabem no contexto do modelo
+    corpo = json.dumps({
+        "model": modelo, "stream": False, "think": False, "keep_alive": "1m",  # não fica ocupando a GPU
+        "format": ESQUEMA_FOTO, "options": {"temperature": 0, "num_ctx": 8192},
+        "messages": [{"role": "user", "content": prompt, "images": [foto_b64(a, lado) for a in arqs]}],
+    }).encode()
+    req = urllib.request.Request(OLLAMA + "/api/chat", data=corpo, headers={"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=300) as r:
+            texto = (json.load(r).get("message") or {}).get("content", "")
+    except urllib.error.HTTPError as e:
+        try:
+            detalhe = json.load(e).get("error", "")
+        except (OSError, ValueError, AttributeError):
+            detalhe = ""
+        raise Erro(f"o Ollama respondeu com erro {e.code}{': ' + detalhe if detalhe else ''}.")
+    except (OSError, ValueError):
+        raise Erro("o Ollama não respondeu.")
+    try:
+        d = json.loads(texto[texto.find("{"):texto.rfind("}") + 1])
+    except ValueError:
+        d = None
+    if not isinstance(d, dict):
+        raise Erro("a leitura da foto veio ilegível. Tente de novo, ou com outra foto.")
+    return limpa_lido(d)
+
+
+def candidatos_mb(lido, n):
+    """Edições do MusicBrainz que podem ser a das fotos, com um disco de `n` faixas: pelo código de
+    barras, pelo número de catálogo e pelo artista e título. [(pontos, id)], as melhores primeiro."""
+    limpa = lambda s: s.replace('"', " ").replace("\\", " ")
+    buscas = []
+    if lido.get("codigo_barras"):
+        buscas.append((f"barcode:{lido['codigo_barras']}", 100))
+    if lido.get("catalogo"):
+        buscas.append((f'catno:"{limpa(lido["catalogo"])}"', 40))
+    if lido.get("album"):
+        q = f'release:"{limpa(lido["album"])}"'
+        if lido.get("artista") and lido["artista"].casefold() not in ("vários", "varios", "various"):
+            q += f' AND artist:"{limpa(lido["artista"])}"'
+        buscas.append((q, 0))
+    pontos = {}
+    for k, (q, bonus) in enumerate(buscas):
+        if k:
+            time.sleep(1)  # o MusicBrainz pede no máximo uma consulta por segundo
+        d = pede_mb("release/?query=" + urllib.parse.quote(q) + "&limit=25&fmt=json")
+        for r in (d or {}).get("releases", []):
+            iguais = [m for m in r.get("media", []) if m.get("track-count") == n]
+            if r.get("score", 0) < 60 or not iguais:
+                continue
+            cd = 10 if any("CD" in (m.get("format") or "") for m in iguais) else 0
+            pontos[r["id"]] = pontos.get(r["id"], 0) + r["score"] + bonus + cd  # achada por mais de um lado vale mais
+    return sorted(((p, i) for i, p in pontos.items()), reverse=True)
+
+
+def confere_duracoes(rel, durs):
+    """O disco da edição com as mesmas faixas que o CD: (diferença média em segundos ou None, se o
+    MusicBrainz não tem as durações; o disco). None se nenhum tem o mesmo número de faixas."""
+    alvo = [durs[k] for k in sorted(durs)]
+    melhor = None
+    for m in rel.get("media", []):
+        faixas = m.get("tracks", [])
+        if len(faixas) != len(alvo):
+            continue
+        difs = [abs(t["length"] / 1000 - s) for t, s in zip(faixas, alvo) if t.get("length")]
+        dif = sum(difs) / len(difs) if len(difs) >= len(alvo) / 2 else None
+        if melhor is None or (dif is not None and (melhor[0] is None or dif < melhor[0])):
+            melhor = (dif, m)
+    return melhor
+
+
+def edicao_lida(lido, durs, discid):
+    """A ficha feita só com o que a foto mostra, para quando o MusicBrainz não tem o disco. Os títulos
+    só entram se a foto tem tantas faixas quanto o CD: senão não dá para saber qual é qual."""
+    faixas = {n: (f"Faixa {n}", "") for n in durs}
+    if len(lido["faixas"]) == len(durs):
+        faixas = dict(zip(sorted(durs), lido["faixas"]))
+    return {"id": None, "artista": lido.get("artista") or "Artista desconhecido",
+            "album": lido.get("album") or f"CD {(discid or '')[:8]}".strip(), "data": lido.get("ano", ""),
+            "pais": "", "disco": 1, "discos": 1, "faixas": faixas, "foto": "lida"}
+
+
+def busca_por_foto(arqs, durs, discid):
+    """(o que se leu nas fotos, edições: as do MusicBrainz que conferem com o CD e, por último, a
+    ficha feita só com a leitura)."""
+    avisa("lendo a foto...")
+    lido = le_fotos(arqs)
+    if not any(lido.get(k) for k in ("album", "artista", "codigo_barras", "catalogo")) and not lido["faixas"]:
+        raise Erro("não deu para ler nada na foto. Tente uma foto mais nítida da capa ou da contracapa.")
+    avisa("procurando no MusicBrainz...")
+    edicoes = []
+    for pontos, mbid in candidatos_mb(lido, len(durs))[:6]:
+        time.sleep(1)
+        rel = pede_mb(f"release/{mbid}?inc=artist-credits+recordings&fmt=json")
+        conf = confere_duracoes(rel or {}, durs)
+        if not conf or (conf[0] is not None and conf[0] > FOLGA_DURACAO):
+            continue
+        dif, m = conf
+        edicoes.append({
+            "id": rel["id"], "artista": creditos(rel) or "Artista desconhecido", "album": rel["title"],
+            "data": rel.get("date", ""), "pais": rel.get("country", ""),
+            "disco": m.get("position", 1), "discos": len(rel["media"]),
+            "faixas": {t["position"]: (t["title"], creditos(t)) for t in m["tracks"]},
+            "foto": "musicbrainz", "diferenca": None if dif is None else round(dif, 1),
+            "codigo": pontos >= 200,  # achada pelo código de barras: é a edição da foto
+        })
+    # o código de barras primeiro; depois as durações mais parecidas; sem durações, por último
+    edicoes.sort(key=lambda e: (not e["codigo"], e["diferenca"] is None, e["diferenca"] or 0))
+    return lido, edicoes + [edicao_lida(lido, durs, discid)]
+
+
+def lados_mb(rel):
+    """As músicas da edição por lado: {"A": [{pos, titulo, artista, dur}], ...}, pelo número das
+    faixas no MusicBrainz ("A1", "B2"). Sem letras (o MusicBrainz às vezes numera 1, 2, 3...),
+    {"discos": [[...faixas do LP 1], ...]}: os lados se dividem depois, pelas durações gravadas."""
+    lados, discos, com_letra = {}, [], True
+    for m in rel.get("media", []):
+        disco_ = []
+        for t in m.get("tracks", []):
+            f = {"pos": t.get("number", ""), "titulo": t.get("title", ""), "artista": creditos(t),
+                 "dur": (t.get("length") or 0) / 1000 or None}
+            letra = re.match(r"([A-Z])\d*$", f["pos"].strip().upper())
+            if letra:
+                f["pos"] = f["pos"].strip().upper()
+                lados.setdefault(letra[1], []).append(f)
+            else:
+                com_letra = False
+            disco_.append(f)
+        discos.append(disco_)
+    return {"lados": dict(sorted(lados.items()))} if com_letra and lados else {"discos": discos}
+
+
+def edicao_vinil_lida(lido):
+    """A ficha feita só com o que a foto mostra. Com a posição de todas as músicas (A1, B2...),
+    elas já vão por lado; sem, ficam numa lista só, dividida depois pelas durações gravadas."""
+    faixas, posicoes = lido["faixas"], lido.get("posicoes") or []
+    if faixas and len(posicoes) == len(faixas) and all(posicoes):
+        lados = {}
+        for (titulo, artista), pos in zip(faixas, posicoes):
+            lados.setdefault(pos[0], []).append({"pos": pos, "titulo": titulo, "artista": artista, "dur": None})
+        partes = {"lados": dict(sorted(lados.items()))}
+    elif faixas:
+        partes = {"discos": [[{"pos": "", "titulo": t, "artista": a, "dur": None} for t, a in faixas]]}
+    else:
+        partes = {"lados": {}}
+    return {"id": None, "artista": lido.get("artista") or "Artista desconhecido",
+            "album": lido.get("album") or "Disco sem nome", "data": lido.get("ano", ""), "pais": "",
+            "selo": lido.get("gravadora", ""), "catalogo": lido.get("catalogo", ""), "foto": "lida", **partes}
+
+
+def busca_vinil_por_foto(arqs):
+    """(o que se leu nas fotos, edições em vinil do MusicBrainz e, por último, a ficha só com a leitura)."""
+    avisa("lendo a foto...")
+    lido = le_fotos(arqs, PROMPT_VINIL)
+    if not any(lido.get(k) for k in ("album", "artista", "codigo_barras", "catalogo")) and not lido["faixas"]:
+        raise Erro("não deu para ler nada na foto. Tente uma foto mais nítida da capa ou do selo.")
+    avisa("procurando no MusicBrainz...")
+    limpa = lambda x: x.replace('"', " ").replace("\\", " ")
+    buscas = []
+    if lido.get("codigo_barras"):
+        buscas.append((f"barcode:{lido['codigo_barras']}", 100))
+    if lido.get("catalogo"):
+        # sem espaços: "6349 017" só acha "6349017" (e vice-versa); o formato se filtra na resposta
+        buscas.append((f'catno:"{limpa(lido["catalogo"]).replace(" ", "")}"', 40))
+    if lido.get("album"):
+        q = f'release:"{limpa(lido["album"])}"'
+        if lido.get("artista") and lido["artista"].casefold() not in ("vários", "varios", "various"):
+            q += f' AND artist:"{limpa(lido["artista"])}"'
+        buscas.append((q, 0))
+    pontos, n = {}, len(lido["faixas"])
+    for k, (q, bonus) in enumerate(buscas):
+        if k:
+            time.sleep(1)
+        d = pede_mb("release/?query=" + urllib.parse.quote(q) + "&limit=25&fmt=json")
+        for r in (d or {}).get("releases", []):
+            formatos = " ".join(m.get("format") or "" for m in r.get("media", []))
+            if r.get("score", 0) < 60 or (formatos and "Vinyl" not in formatos):
+                continue
+            total = sum(m.get("track-count", 0) for m in r.get("media", []))
+            if n >= 4 and total < n / 2:  # um compacto ou um single, e a foto mostra o LP inteiro
+                continue
+            mais = 20 if n and total == n else 0  # tantas músicas quantas a foto mostra
+            mais += 10 if lido.get("ano") and r.get("date", "")[:4] == lido["ano"] else 0
+            pontos[r["id"]] = pontos.get(r["id"], 0) + r["score"] + bonus + mais
+    edicoes = []
+    for _, mbid in sorted(((p, i) for i, p in pontos.items()), reverse=True)[:5]:
+        time.sleep(1)
+        rel = pede_mb(f"release/{mbid}?inc=artist-credits+recordings+labels&fmt=json")
+        if not rel:
+            continue
+        info = (rel.get("label-info") or [{}])[0]
+        edicoes.append({"id": rel["id"], "artista": creditos(rel) or "Artista desconhecido", "album": rel["title"],
+                        "data": rel.get("date", ""), "pais": rel.get("country", ""),
+                        "selo": (info.get("label") or {}).get("name", ""), "catalogo": info.get("catalog-number") or "",
+                        "foto": "musicbrainz", **lados_mb(rel)})
+    return lido, edicoes + [edicao_vinil_lida(lido)]
+
+
+# ---------- fotos pelo celular: um endereço na rede de casa, aberto só enquanto o QR está na tela ----------
+
+PORTA_FOTOS = 8765
+PAGINA_FOTOS = """<!doctype html><html lang="pt-br"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>rokuon · fotos</title><style>
+*{box-sizing:border-box}html,body{margin:0;background:@FUNDO@;color:@TEXTO@;
+font:16px/1.4 ui-monospace,"DejaVu Sans Mono",Menlo,monospace}
+main{max-width:30rem;margin:0 auto;padding:1.5rem 1.2rem}
+.logo{color:@BORDA@;letter-spacing:.3em;font-size:.8rem}h1{font-size:1.15rem;margin:.3rem 0 .2rem;font-weight:700}
+.nota{opacity:.6;font-size:.9rem;margin:0 0 1.4rem}
+label,button{display:block;width:100%;padding:.95rem;margin:.6rem 0;font:inherit;text-align:center;cursor:pointer;
+background:transparent;color:@TEXTO@;border:3px solid @BORDA@;border-radius:0}
+label.um{background:@DESTAQUE@;border-color:@DESTAQUE@;color:@SOBRE@;font-weight:700}
+button:disabled{opacity:.35}input{display:none}
+#fotos{display:flex;gap:.5rem;margin:1rem 0;min-height:4.5rem}#fotos img{width:4.5rem;height:4.5rem;object-fit:cover;
+border:2px solid @BORDA@}#estado{min-height:1.4em;opacity:.75}
+</style></head><body><main>
+<div class="logo">録音 ROKUON</div><h1>fotos do disco</h1><p class="nota">@DICA@ · até @MAX@ fotos</p>
+<label class="um" id="l1">◉ tirar foto<input id="cam" type="file" accept="image/*" capture="environment"></label>
+<label>▦ escolher da galeria<input id="gal" type="file" accept="image/*" multiple></label>
+<div id="fotos"></div><div id="estado"></div>
+<button id="pronto" disabled>✓ buscar</button>
+</main><script>
+const base=location.pathname.replace(/\\/$/,""),MAX=@MAX@,fotos=document.getElementById("fotos"),
+est=document.getElementById("estado"),ok=document.getElementById("pronto");let n=0,subindo=0;
+function mostra(){ok.disabled=!n||subindo>0;est.textContent=subindo?"enviando…":n?n+" de "+MAX+" fotos no computador":""}
+async function manda(f){if(n+subindo>=MAX){est.textContent="no máximo "+MAX+" fotos";return}
+subindo++;mostra();const im=document.createElement("img");im.src=URL.createObjectURL(f);im.style.opacity=.4;
+fotos.appendChild(im);try{const r=await fetch(base+"/foto",{method:"POST",body:f,headers:{"Content-Type":f.type||"image/jpeg"}});
+if(!r.ok)throw new Error(await r.text());im.style.opacity=1;n++}catch(e){im.remove();alert("erro: "+(e.message||"a foto não chegou"))}
+subindo--;mostra()}
+for(const id of["cam","gal"])document.getElementById(id).onchange=e=>{for(const f of e.target.files)manda(f);e.target.value=""};
+ok.onclick=async()=>{ok.disabled=true;await fetch(base+"/pronto",{method:"POST"});
+document.querySelector("main").innerHTML='<div class="logo">録音 ROKUON</div><h1>pronto.</h1><p class="nota">a busca continua no computador.</p>'};
+</script></body></html>"""
+
+
+def ip_local():
+    """O endereço do computador na rede de casa (sem mandar nada: só escolhe a rota)."""
+    import socket
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        s.connect(("192.0.2.1", 9))
+        return s.getsockname()[0]
+    except OSError:
+        return None
+    finally:
+        s.close()
+
+
+def cmd_recebe_fotos(a):
+    """Serve a página de fotos para o celular até 'para' no stdin (ou o fim dele)."""
+    import http.server
+    import secrets
+    ip = ip_local()
+    if not ip or ip.startswith("127."):
+        raise Erro("o computador não está numa rede: conecte o Wi-Fi ou o cabo.")
+    pasta = Path(a.pasta)
+    pasta.mkdir(parents=True, exist_ok=True)
+    token = secrets.token_hex(6).upper()  # em maiúsculas o QR fica menor (modo alfanumérico)
+    cores = dict(zip(("fundo", "borda", "texto", "destaque"), (a.cores or "#151515,#00c0c0,#00e000,#0050c0").split(",")))
+    lum = lambda h: sum(int(h[i:i + 2], 16) * k for i, k in ((1, .299), (3, .587), (5, .114))) / 255
+    pagina = PAGINA_FOTOS
+    for k, v in {"FUNDO": cores["fundo"], "TEXTO": cores["texto"], "BORDA": cores["borda"],
+                 "DESTAQUE": cores["destaque"], "SOBRE": "#000" if lum(cores["destaque"]) > .6 else "#fff",
+                 "MAX": str(a.max), "DICA": (a.dica or "capa, contracapa ou o disco").replace("<", "")}.items():
+        pagina = pagina.replace(f"@{k}@", v)
+    pagina = pagina.encode()
+    recebidas, fim = [], {"pronto": False}
+    TIPOS = {b"\xff\xd8\xff": ".jpg", b"\x89PNG": ".png", b"RIFF": ".webp"}
+
+    class Pedido(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *x):
+            pass
+
+        def responde(self, cod, corpo=b"", tipo="text/plain; charset=utf-8"):
+            self.send_response(cod)
+            self.send_header("Content-Type", tipo)
+            self.send_header("Content-Length", str(len(corpo)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(corpo)
+
+        def caminho(self):
+            partes = self.path.split("?")[0].strip("/").split("/")
+            if len(partes) < 2 or partes[0].upper() != "F" or not secrets.compare_digest(partes[1].upper(), token):
+                return None
+            return "/".join(partes[2:])
+
+        def do_GET(self):
+            if self.caminho() == "":
+                self.responde(200, pagina, "text/html; charset=utf-8")
+            else:
+                self.responde(404, b"")
+
+        def do_POST(self):
+            onde = self.caminho()
+            tam = int(self.headers.get("Content-Length") or 0)
+            if onde is None or onde not in ("foto", "pronto") or tam > 40_000_000:
+                self.close_connection = True
+                self.responde(404 if onde is None else 413, "foto grande demais.".encode() if tam > 40_000_000 else b"")
+                return
+            corpo = self.rfile.read(tam) if tam else b""
+            if onde == "pronto":
+                self.responde(200)
+                if recebidas and not fim["pronto"]:
+                    fim["pronto"] = True
+                    evento("pronto", fotos=recebidas)
+                return
+            ext = next((e for m, e in TIPOS.items() if corpo.startswith(m)), None)
+            if not ext:
+                self.responde(415, "a foto precisa estar em JPEG, PNG ou WebP.".encode())
+                return
+            if len(recebidas) >= a.max:
+                self.responde(409, f"no máximo {a.max} fotos.".encode())
+                return
+            arq = pasta / f"foto-{len(recebidas) + 1}{ext}"
+            arq.write_bytes(corpo)
+            recebidas.append(str(arq))
+            self.responde(200)
+            evento("foto", arq=str(arq), n=len(recebidas))
+
+    servidor = None
+    for porta in range(a.porta, a.porta + 10):  # a primeira livre: a regra do firewall vale para a 8765
+        try:
+            servidor = http.server.ThreadingHTTPServer(("0.0.0.0", porta), Pedido)
+            break
+        except OSError:
+            continue
+    if not servidor:
+        raise Erro(f"nenhuma porta livre entre {a.porta} e {a.porta + 9}.")
+    servidor.daemon_threads = True
+    import threading
+    threading.Thread(target=servidor.serve_forever, daemon=True).start()
+    url = f"HTTP://{ip}:{servidor.server_port}/F/{token}"
+    if JSON:
+        evento("endereco", url=url, porta=servidor.server_port)
+    else:
+        print(f"abra no celular: {url}\n(enter para parar)", flush=True)
+    try:
+        for linha in sys.stdin:
+            if linha.strip() == "para" or not JSON:
+                break
+    except KeyboardInterrupt:
+        pass
+    servidor.shutdown()
+
+
+def cmd_leitor(a):
+    modelo = modelo_visao()
+    if JSON:
+        evento("leitor", modelo=modelo)
+    else:
+        print(f"busca por foto: {modelo}" if modelo else
+              f"busca por foto indisponível: falta o Ollama rodando com {MODELO_VISAO}")
+
+
+def cmd_foto(a):
+    if len(a.fotos) > MAX_FOTOS:
+        raise Erro(f"no máximo {MAX_FOTOS} fotos.")
+    for f in a.fotos:
+        if not Path(f).is_file():
+            raise Erro(f"arquivo não encontrado: {f}")
+    if a.vinil:
+        lido, edicoes = busca_vinil_por_foto(a.fotos)
+        if JSON:
+            evento("foto", lido=lido, edicoes=edicoes)
+            return
+        for e in edicoes:
+            print(f"\n{e['artista']} - {e['album']} {e['data']} {e['pais']}  [{e['id'] or 'lido da foto'}]")
+            for letra, fx in (e.get("lados") or {}).items():
+                print(f"  lado {letra}: " + "; ".join(f"{f['pos']} {f['titulo']}" for f in fx))
+            for k, fx in enumerate(e.get("discos") or [], 1):
+                print(f"  disco {k}: " + "; ".join(f["titulo"] for f in fx))
+        return
+    if a.duracoes:
+        try:
+            durs = {n: float(s) for n, s in enumerate(a.duracoes.split(","), 1)}
+        except ValueError:
+            raise Erro("--duracoes: números separados por vírgula.")
+        discid = a.discid
+    else:  # o CD no drive
+        info = exige_disco()
+        exige_cd(info)
+        discid, durs = le_indice(inicia_gst())
+        durs = {n: s for n, s in sorted(durs.items())[:info["audio"]]}
+    lido, edicoes = busca_por_foto(a.fotos, durs, discid)
+    if JSON:
+        evento("foto", lido=lido, edicoes=edicoes)
+        return
+    print("na foto:", ", ".join(f"{k}: {v}" for k, v in lido.items() if k != "faixas") or "nada",
+          f"({len(lido['faixas'])} faixas)" if lido["faixas"] else "")
+    for e in edicoes:
+        origem = "lido da foto" if e["foto"] == "lida" else \
+            f"musicbrainz.org/release/{e['id']}" + (f" (±{e['diferenca']} s)" if e["diferenca"] is not None else "")
+        print(f"\n{e['artista']} - {e['album']} {e['data']} {e['pais']}  [{origem}]")
+        for n, (titulo, _) in sorted(e["faixas"].items()):
+            print(f"  {n:02d} {titulo}")
+
+
 # ---------- motor: o tocador da interface ----------
 
 def _sextante(bits):
@@ -1145,8 +2217,9 @@ def grupos_espectro(bandas, taxa, n=ESP_FAIXAS, f0=50, f1=16000):
     return saida
 
 
-def quadros_logo(svg, larg, alt, fundo, n=24, modo="sextantes"):
-    """O disco do ROKUON girando, em n quadros de blocos (a visualização no terminal)."""
+def quadros_logo(svg, larg, alt, fundo, n=24, modo="sextantes", brilho=None):
+    """O disco do ROKUON (ou o de um vinil) girando, em n quadros de blocos, no terminal.
+    `brilho`: imagem que fica parada por cima (a luz nos sulcos não gira com o disco)."""
     import gi
     gi.require_version("GdkPixbuf", "2.0")
     from gi.repository import GdkPixbuf
@@ -1157,9 +2230,12 @@ def quadros_logo(svg, larg, alt, fundo, n=24, modo="sextantes"):
     tipo = "RGBA" if pb.get_has_alpha() else "RGB"
     img = Image.frombuffer(tipo, (pb.get_width(), pb.get_height()), pb.get_pixels(), "raw", tipo,
                            pb.get_rowstride(), 1).convert("RGBA")
+    luz = Image.open(brilho).convert("RGBA").resize(img.size) if brilho else None
     quadros = []
     for k in range(n):
         girada = img.rotate(-360 * k / n, resample=Image.BICUBIC)
+        if luz:
+            girada.alpha_composite(luz)
         base = Image.new("RGB", girada.size, fundo)
         base.paste(girada, mask=girada.split()[3])
         quadros.append(desenha_imagem(base, larg, alt, modo))
@@ -1169,7 +2245,8 @@ def quadros_logo(svg, larg, alt, fundo, n=24, modo="sextantes"):
 def cmd_motor(a):
     """Toca áudio e decodifica capas para a interface. Lê um comando JSON por linha no stdin:
     toca {uri, prox, n}, prox {uri}, pausa, busca {seg}, para, capa {id, arq, larg, alt},
-    espectro {liga}, logo {id, svg, larg, alt, fundo}.
+    espectro {liga}, logo {id, svg, larg, alt, fundo, brilho}, virada {id, de, para, larg, alt, fundo},
+    disco_vinil {id, selo} (o disco do vinil com a arte no selo: devolve os PNGs).
     Escreve eventos: pos, trocou (passou sozinho para a próxima), fim, erro, capa e, com o
     espectro ligado, esp {v}: o nível de cada faixa de frequência, de 0 a 1, dos graves aos agudos."""
     import ctypes
@@ -1293,10 +2370,23 @@ def cmd_motor(a):
         elif acao == "logo":
             try:
                 q = quadros_logo(c["svg"], c["larg"], c["alt"], c.get("fundo", "#121212"),
-                                 modo=c.get("modo", "sextantes"))
+                                 modo=c.get("modo", "sextantes"), brilho=c.get("brilho"))
             except Exception:  # sem o loader de SVG, sem PIL...: fica sem o logo, sem derrubar o tocador
                 q = None
             evento("logo", id=c.get("id"), quadros=q)
+        elif acao == "disco_vinil":
+            try:
+                arq, brilho = disco_vinil(c.get("selo"))
+            except Exception:  # selo que não abre: o disco com o selo liso
+                arq, brilho = disco_vinil(None)
+            evento("disco_vinil", id=c.get("id"), selo=c.get("selo"), arq=arq, brilho=brilho)
+        elif acao == "virada":
+            try:
+                q = quadros_virada(c["de"], c["para"], c["larg"], c["alt"], c.get("fundo", "#121212"),
+                                   modo=c.get("modo", "sextantes"))
+            except Exception:  # sem o loader de SVG, sem PIL...: a virada fica só no texto
+                q = None
+            evento("virada", id=c.get("id"), quadros=q)
         elif acao == "espectro" and espectro is not None:
             espectro.set_property("post-messages", bool(c.get("liga")))
 
@@ -1727,7 +2817,7 @@ def cmd_tui(a):
             import textual  # noqa: F401
         except ImportError:
             raise Erro(f"a interface não está instalada. Rode: {plat.como_instalar('textual')}\n"
-                       "ou, em desenvolvimento, em ~/Projetos/discos rode:\n"
+                       "ou, em desenvolvimento, em ~/Projetos/rokuon rode:\n"
                        "  uv venv --python /usr/bin/python3 .venv && uv pip install --python .venv/bin/python textual")
         py = Path(sys.executable)
     os.execv(str(py), [str(py), str(pasta / "tui.py")])
@@ -1753,6 +2843,7 @@ def main():
     x = novo("rip-cd", cmd_rip_cd, "extrai o CD em FLAC com tags e capa (cdrip)")
     x.add_argument("-f", "--faixas", help="só algumas, ex.: 1,3,5-7")
     x.add_argument("--edicao", type=int, help="nº da edição no MusicBrainz")
+    x.add_argument("--edicao-json", help="a edição inteira em JSON (a achada pela foto)")
     x.add_argument("--artista")
     x.add_argument("--album")
     x.add_argument("-p", "--pasta", help="padrão: pasta de músicas")
@@ -1764,6 +2855,33 @@ def main():
     x.add_argument("--artista", help="sem id: busca a edição pelo artista e pelo álbum")
     x.add_argument("--faixas", type=int, help="número de faixas, para escolher a edição certa")
     x.add_argument("--ano", help="ano, para escolher a edição certa")
+    x = novo("foto", cmd_foto, "identifica o CD pela foto da capa, do encarte ou do disco (Ollama)")
+    x.add_argument("fotos", nargs="+", metavar="foto", help=f"até {MAX_FOTOS} imagens")
+    x.add_argument("--duracoes", help="segundos de cada faixa, separados por vírgula (padrão: lê o drive)")
+    x.add_argument("--discid", help="disc ID do CD (padrão: lê o drive)")
+    x.add_argument("--vinil", action="store_true", help="disco de vinil: capa, contracapa ou selo; sem o drive")
+    novo("entradas", cmd_entradas, "lista as entradas de áudio (interfaces) para gravar vinil")
+    x = novo("grava-vinil", cmd_grava_vinil, "mede o nível da entrada; com --saida, grava um lado até 'para' no stdin")
+    x.add_argument("--entrada", required=True, help="id da entrada (veja disco entradas)")
+    x.add_argument("--taxa", type=int, default=96000, help="amostras por segundo (padrão 96000)")
+    x.add_argument("--bits", type=int, choices=(16, 24), default=24)
+    x.add_argument("--saida", help="arquivo FLAC do lado; sem ele, só mede o nível")
+    x.add_argument("--sem-subsonico", action="store_true", help="não corta o ronco abaixo de 20 Hz")
+    x = novo("niveis", lambda a: print(json.dumps({"rms": niveis_arquivo(inicia_gst(), a.arq)})),
+             "o nível de um FLAC a cada 0,1 s, em JSON (usado pelo recorta-lado)")
+    x.add_argument("arq")
+    x = novo("recorta-lado", cmd_recorta_lado, "tira o silêncio das pontas de lados de vinil já no catálogo")
+    x.add_argument("lados", nargs="+", help="arquivos Lado X.flac ou a pasta do álbum")
+    x = novo("finaliza-vinil", cmd_finaliza_vinil, "monta o álbum com os lados gravados (ficha em JSON)")
+    x.add_argument("ficha", help="JSON: artista, album, ano, mbid, capa, cortar, lados [{lado, arq, faixas}]")
+    x.add_argument("-p", "--pasta", help="padrão: pasta de músicas")
+    novo("leitor", cmd_leitor, "diz se a busca por foto está disponível (Ollama com modelo de visão)")
+    x = novo("recebe-fotos", cmd_recebe_fotos, "abre uma página na rede de casa para mandar fotos pelo celular")
+    x.add_argument("--pasta", required=True, help="onde guardar as fotos")
+    x.add_argument("--porta", type=int, default=PORTA_FOTOS)
+    x.add_argument("--max", type=int, default=MAX_FOTOS)
+    x.add_argument("--dica", help="o que fotografar (aparece na página)")
+    x.add_argument("--cores", help="fundo,borda,texto,destaque em #rrggbb (as do tema)")
     novo("motor", cmd_motor, "tocador usado pela interface (comandos JSON no stdin)")
     x = novo("tocar-dvd", cmd_tocar_dvd, "abre o DVD, uma ISO ou um vídeo no VLC (dvdplay)")
     x.add_argument("arquivo", nargs="?")

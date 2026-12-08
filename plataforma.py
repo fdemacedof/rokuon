@@ -211,6 +211,44 @@ def pasta_usuario(tipo):
     return Path((r.stdout.strip() if r else "") or Path.home())
 
 
+def entradas_audio():
+    """Entradas de áudio para gravar vinil: [{id, nome, taxas, bits, usb}], as USB (interfaces de
+    áudio) primeiro. No Linux, pelo /proc/asound (placas com captura) e lidas direto pelo ALSA."""
+    if MAC:
+        return []  # a fazer: osxaudiosrc
+    saida = []
+    for placa in sorted(Path("/proc/asound").glob("card[0-9]*")):
+        try:
+            cid = (placa / "id").read_text().strip()
+            linha = next((l for l in Path("/proc/asound/cards").read_text().splitlines()
+                          if l.split("[")[0].strip() == placa.name[4:]), "")
+        except OSError:
+            continue
+        nome = linha.split(":", 1)[-1].split(" - ", 1)[-1].strip() or cid
+        for pcm in sorted(placa.glob("pcm*c")):
+            info = (pcm / "info").read_text(errors="replace") if (pcm / "info").exists() else ""
+            sub = re.search(r"^id: (.*)$", info, re.M)
+            sub = sub[1].strip() if sub else ""
+            if "DMIC" in sub:  # o microfone embutido do notebook não serve para vinil
+                continue
+            taxas, bits = [44100, 48000], [16]
+            stream = placa / "stream0"
+            if stream.exists():  # USB: o que a interface diz que aceita na captura
+                txt = stream.read_text(errors="replace").split("Capture:", 1)[-1]
+                taxas = sorted({int(t) for t in re.findall(r"\d{5,6}", " ".join(re.findall(r"Rates: (.*)", txt)))})
+                bits = sorted({int(b) for b in re.findall(r"Bits: (\d+)", txt)}) or [16]
+            dev = re.sub(r"\D", "", pcm.name)
+            saida.append({"id": f"hw:CARD={cid},DEV={dev}", "nome": nome if dev == "0" else f"{nome} ({sub})",
+                          "taxas": taxas, "bits": bits, "usb": stream.exists()})
+    saida.sort(key=lambda e: not e["usb"])
+    return saida
+
+
+def fonte_entrada(entrada):
+    """Elemento do GStreamer que lê a entrada, sem passar pelo servidor de som (o áudio chega intacto)."""
+    return f'alsasrc device="{entrada}"'
+
+
 def lixeira(caminho):
     """Manda para a lixeira (dá para desfazer). Devolve o erro, ou None."""
     if MAC:

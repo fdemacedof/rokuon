@@ -25,6 +25,11 @@ temas de cores. Abre numa janela própria em que as capas aparecem em imagem de 
 
 ### Gravar
 - **CD → FLAC**: áudio sem perda, com tags e capa do MusicBrainz.
+- **Busca por foto**: CD fora do MusicBrainz? Escolha ou arraste para a janela até 3
+  fotos da capa, contracapa, encarte ou do disco. Um modelo de visão local (Ollama) lê o
+  texto, e as edições do MusicBrainz com as mesmas durações do CD entram na frente; sem
+  nenhuma, a ficha fica com o que a foto mostra. `↗ MusicBrainz` abre o site para
+  associar o disco à edição, e da próxima vez ele é reconhecido sozinho.
 - **Disco → ISO**: cópia exata de DVD ou disco de dados; "ignorar falhas" lê
   discos riscados com o ddrescue.
 - **DVD → MKV**: sem perda (MakeMKV) ou recomprimido em H.265 (HandBrake). No DVD,
@@ -96,6 +101,16 @@ flatpak install --user flathub com.makemkv.MakeMKV
 DVDs comerciais costumam ser criptografados (CSS): para tocá-los, instale também o
 `libdvd-pkg`.
 
+A busca por foto precisa do [Ollama](https://ollama.com) rodando no computador, com um
+modelo de visão (o botão só aparece quando ele está disponível):
+
+```sh
+ollama pull qwen3-vl:4b-instruct
+```
+
+Outro endereço ou modelo: variáveis `ROKUON_OLLAMA` (padrão `http://127.0.0.1:11434`)
+e `ROKUON_MODELO`.
+
 ### macOS (beta)
 
 Ainda em teste: escrito no Linux e não testado num Mac. Precisa do
@@ -118,7 +133,7 @@ do cdparanoia) e o id do disco vem do libdiscid. Se algo falhar, a janela guarda
 ```sh
 rokuon            # janela própria, com as capas em imagem
 disco             # a mesma interface no terminal
-disco --help      # linha de comando: info, rip-cd, ficha, iso, mkv, importa-iso...
+disco --help      # linha de comando: info, rip-cd, ficha, foto, iso, mkv, importa-iso...
 ```
 
 ## Arquivos

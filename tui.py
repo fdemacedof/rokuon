@@ -6,6 +6,7 @@ import json
 import os
 import random
 import re
+import shlex
 import shutil
 import socket
 import struct
@@ -59,7 +60,7 @@ MODO_CAPA = os.environ.get("ROKUON_CAPA", "sextantes")  # "blocos" se a fonte n�
 GRUPOS = [
     ("reproduzir", "reproduzir", [("disco", "◉", "disco no drive")]),
     ("biblioteca", "catálogo", [("albuns", "♫", "álbuns"), ("assistir", "▶", "videoteca")]),  # + as playlists e "Nova playlist"
-    ("ferramentas", "ferramentas", [("cd", "♪", "CD → FLAC"), ("iso", "◉", "disco → ISO"),
+    ("ferramentas", "ferramentas", [("cd", "♪", "CD → FLAC"), ("vinil", "◎", "vinil → FLAC"), ("iso", "◉", "disco → ISO"),
                                     ("mkv", "▦", "DVD → MKV"), ("deps", "⚙", "programas")]),
     ("config", "configurações", [("cores", "◐", "cores"), ("fonte", "A", "fonte")]),
 ]
@@ -291,6 +292,12 @@ AJUDA = r"""
 
   --- Disco no drive ---
   CD: vira um álbum como os do catálogo, tocado direto do disco.
+      Fora do MusicBrainz? "buscar por foto": escolha (ou arraste para a
+      janela) até 3 fotos da capa, contracapa, encarte ou do disco. Um
+      modelo local (Ollama) lê o texto; as edições do MusicBrainz com as
+      mesmas durações entram na frente. Sem nenhuma, a ficha fica com o
+      que a foto mostra. "↗ MusicBrainz" associa o disco à edição no site:
+      da próxima vez ele é reconhecido sozinho.
   DVD: [ ▶ ] assiste; [ ↓ gravar ] oferece ISO, MKV ou ISO + MKV.
        Clique na capa (ou Enter nela) para escolher uma imagem.
   Disco de dados (⊟): [ ↓ gravar ] faz a ISO, que vai para a Videoteca.
@@ -421,6 +428,12 @@ def roda_json(*args):
     if not ev and not erro:
         erro = (r.stderr.strip().splitlines() or ["sem resposta"])[-1]
     return ev, erro
+
+
+def quantas(faixas):
+    """'12 faixas', ou '4 lados' num vinil."""
+    n, oque = len(faixas), "lado" if any(f.get("lado") for f in faixas) else "faixa"
+    return f"{n} {oque}{'s' * (n != 1)}"
 
 
 def gb(n):
@@ -908,6 +921,9 @@ class PaginaTocando(Vertical):
     def compose(self) -> ComposeResult:
         with Horizontal(id="np"):
             yield Capa(id="np_capa", classes="capa")
+            with Vertical(id="np_vlista"):  # vinil: as músicas do lado no lugar da capa
+                yield Label(id="np_vfila_t", classes="nota")
+                yield OptionList(id="np_vfila", classes="lista")
             with Vertical(id="np_lado"):
                 yield Static(id="np_titulo", classes="titulo")
                 yield Static(id="np_album", classes="nota")
@@ -922,6 +938,8 @@ class PaginaTocando(Vertical):
                     yield Button("[ ▶▶ ]", id="np_prox")
                     yield Button("random", id="np_alea")
                 yield Static(id="np_creditos")
+                with Container(id="np_vcaixa"):  # vinil: o disco girando, com a arte no selo
+                    yield LogoDisco(id="np_vinil")
                 with Container(id="np_visual"):
                     yield Espectro(id="np_esp")
                     yield LogoDisco(id="np_logo")
@@ -1190,6 +1208,9 @@ class PainelAlbum(Vertical):
                     yield Button("ficha técnica", classes="b_ficha")
                     yield Button("+ playlist", classes="b_pl")
                     yield Button("remover", classes="b_remover")
+                    yield Button("buscar por foto", classes="b_foto")
+                    yield Button("↗ MusicBrainz", classes="b_associar")
+                    yield Button("cortar silêncio", classes="b_cortar")
         yield Divisor("capa", classes="div_capa")
         yield FaixasAlbum(classes="lista faixas")
 
@@ -1212,6 +1233,21 @@ class PainelAlbum(Vertical):
     def _remover(self, e):
         e.stop()
         self.app.remove_album(self.album)
+
+    @on(Button.Pressed, ".b_foto")
+    def _foto(self, e):
+        e.stop()
+        self.app.pede_fotos()
+
+    @on(Button.Pressed, ".b_associar")
+    def _associar(self, e):
+        e.stop()
+        self.app.associa_mb()
+
+    @on(Button.Pressed, ".b_cortar")
+    def _cortar(self, e):
+        e.stop()
+        self.app.corta_silencio(self.album)
 
     @on(OptionList.OptionSelected, ".faixas")
     def _daqui(self, e):
@@ -1338,6 +1374,127 @@ class Pergunta(ModalScreen):
     def resposta(self, e):
         k = e.button.id[2:] if e.button.id.startswith("op") else None
         self.dismiss(self.opcoes[int(k)][1] if k is not None else None)
+
+
+def qr_estilizado(texto, cores):
+    """O QR em meios-blocos, nas cores do tema: o papel é a mais clara entre fundo e texto, os
+    módulos a mais escura, e os três olhos no destaque (quando ele contrasta o bastante para a
+    câmera ler). None sem o qrencode."""
+    if not shutil.which("qrencode"):
+        return None
+    r = subprocess.run(["qrencode", "-t", "ASCII", "-m", "0", "-l", "M", texto], capture_output=True, text=True)
+    linhas = [ln[::2] for ln in r.stdout.splitlines() if ln.strip()]
+    if r.returncode or not linhas:
+        return None
+    n = len(linhas)
+    fundo, txt = Color.parse(cores["fundo"]), Color.parse(cores["texto"])
+    papel, tinta = (fundo, txt) if fundo.brightness > txt.brightness else (txt, fundo)
+    # a câmera separa claro de escuro: o olho colorido precisa ficar bem do lado escuro
+    olho = next((c for c in (Color.parse(cores["destaque"]), Color.parse(cores["borda"]))
+                 if c.brightness <= 0.55 * papel.brightness and c.hex != tinta.hex), tinta)
+    margem = 2
+    tam = n + 2 * margem
+
+    def cor(y, x):
+        y, x = y - margem, x - margem
+        if not (0 <= y < n and 0 <= x < n) or linhas[y][x] != "#":
+            return papel
+        no_olho = any(0 <= y - oy < 7 and 0 <= x - ox < 7 for oy, ox in ((0, 0), (0, n - 7), (n - 7, 0)))
+        return olho if no_olho else tinta
+    saida = Text(no_wrap=True, justify="center")
+    for y in range(0, tam, 2):
+        for x in range(tam):
+            cima, baixo = cor(y, x), cor(y + 1, x) if y + 1 < tam else None
+            saida.append("▀", style=f"{cima.hex} on {(baixo or papel).hex}")
+        if y + 2 < tam:
+            saida.append("\n")
+    return saida
+
+
+class FotoCelular(ModalScreen):
+    """O QR para mandar as fotos pelo celular (a primeira opção) e, embaixo, a escolha de
+    arquivos do computador. Devolve a lista das fotos, "arquivo" ou None."""
+    BINDINGS = [Binding("escape", "dismiss(None)", "voltar")]
+
+    def __init__(self, titulo, dica, cores):
+        super().__init__()
+        self.titulo, self.dica, self.cores = titulo, dica, cores
+        self.proc, self.fotos = None, []
+        self.pasta = disco.CACHE / "fotos-celular" / time.strftime("%Y%m%d-%H%M%S")
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="caixa", classes="neutra celular"):
+            yield Static(f"[b]{escape(self.titulo)}[/b]")
+            yield Static("aponte a câmera do celular para o código: as fotos chegam aqui.", classes="nota")
+            yield Static("abrindo…", id="qr_codigo")
+            yield Static(id="qr_url", classes="nota")
+            yield Static("aguardando fotos…", id="qr_estado")
+            yield Static(id="qr_firewall", classes="nota")
+            with Horizontal(classes="botoes"):
+                yield Button("voltar", id="nao")
+                yield Button("✓ buscar", variant="primary", id="qr_buscar", disabled=True)
+            with Horizontal(classes="acoes"):
+                yield Button("▦ ou escolha arquivos do computador", id="qr_arquivo")
+
+    def on_mount(self):
+        velhas = disco.CACHE / "fotos-celular"
+        for d in velhas.glob("*") if velhas.is_dir() else []:
+            if time.time() - d.stat().st_mtime > 86400:  # fotos de buscas antigas
+                shutil.rmtree(d, ignore_errors=True)
+        cmd = [*CMD_DISCO, "recebe-fotos", f"--pasta={self.pasta}", f"--dica={self.dica}",
+               "--cores=" + ",".join(self.cores[k] for k in ("fundo", "borda", "texto", "destaque"))]
+        self.proc = subprocess.Popen(cmd, env=AMBIENTE, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                     stderr=subprocess.DEVNULL, text=True)
+        FILHOS.add(self.proc)
+        self.escuta(self.proc)
+
+    def on_unmount(self):
+        proc = self.proc
+        if proc and proc.poll() is None:
+            try:
+                proc.stdin.write("para\n")
+                proc.stdin.flush()
+            except (OSError, ValueError):
+                pass
+            threading.Timer(2, lambda: proc.poll() is None and proc.kill()).start()
+        if not self.fotos:
+            shutil.rmtree(self.pasta, ignore_errors=True)
+
+    @work(thread=True)
+    def escuta(self, proc):
+        for linha in proc.stdout:
+            try:
+                d = json.loads(linha)
+            except ValueError:
+                continue
+            self.app.call_from_thread(self.chegou, d)
+        proc.wait()
+        FILHOS.discard(proc)
+
+    def chegou(self, d):
+        ev = d.get("ev")
+        if ev == "endereco":
+            qr = qr_estilizado(d["url"], self.cores)
+            self.query_one("#qr_codigo", Static).update(
+                qr if qr else "[dim]instale o qrencode para ver o código (sudo apt install qrencode)[/]")
+            self.query_one("#qr_url", Static).update(escape("ou abra " + d["url"].replace("HTTP://", "http://", 1)))
+            if shutil.which("ufw") and subprocess.run(["systemctl", "is-active", "--quiet", "ufw"]).returncode == 0:
+                self.query_one("#qr_firewall", Static).update(
+                    f"não abriu? libere no firewall: sudo ufw allow {d['porta']}/tcp")
+        elif ev == "foto":
+            self.fotos.append(d["arq"])
+            n = len(self.fotos)
+            chegou = "1 foto chegou" if n == 1 else f"{n} fotos chegaram"
+            self.query_one("#qr_estado", Static).update(f"[b]{chegou}[/b]. tire mais ou toque em buscar.")
+            self.query_one("#qr_buscar", Button).disabled = False
+        elif ev == "pronto":
+            self.dismiss(list(self.fotos))
+        elif ev == "erro":
+            self.query_one("#qr_codigo", Static).update(f"[dim]erro: {escape(minuscula(d.get('texto', '')))}[/]")
+
+    @on(Button.Pressed)
+    def botao(self, e):
+        self.dismiss({"qr_buscar": list(self.fotos) or None, "qr_arquivo": "arquivo"}.get(e.button.id))
 
 
 class PedeNome(ModalScreen):
@@ -1505,6 +1662,10 @@ class Discos(App):
     .explica { color: $text-muted; margin-bottom: 1; }
     HeaderIcon { display: none; }
     .linha { height: 1; }
+    #v_medidor { height: 3; margin: 1 0; }
+    #v_lados { margin-top: 1; }
+    #v_faixas { margin-top: 1; }
+    #v_linha_edicao { display: none; }
     .linha > Label { width: 10; }
     .linha > Input, .linha > Select { width: 1fr; }
     .opcao { height: 1; }
@@ -1535,7 +1696,7 @@ class Discos(App):
     .barra .t_barra { width: 7; color: $text-muted; text-align: right; }
     .barra Bar { width: 1fr; }
     #log { height: 4; }
-    Confirma, Pergunta, PedeNome, Ficha, EditaFicha { align: center middle; }
+    Confirma, Pergunta, PedeNome, Ficha, EditaFicha, FotoCelular { align: center middle; }
     #caixa.editor { width: 90; max-width: 95%; }
     .editor .ed_linha { height: 1; margin-top: 1; }
     .editor #ed_papel { width: 2fr; margin-right: 2; }
@@ -1544,6 +1705,9 @@ class Discos(App):
     .editor #ed_lista { height: auto; max-height: 12; margin-top: 1; }
     #caixa { width: 60; max-width: 90%; height: auto; padding: 1 2; background: $surface; border: thick $error; }
     #caixa.neutra { border: heavy $borda; }
+    #caixa.celular { width: 62; }
+    #qr_codigo { width: 100%; content-align: center middle; margin: 1 0; }
+    #qr_estado { margin-top: 1; }
     #nome_novo { margin-top: 1; }
     #escolha { layer: flutuante; position: absolute; width: 34; height: auto; display: none;
                background: $surface; border: heavy $borda; padding: 0 1; }
@@ -1603,6 +1767,9 @@ class Discos(App):
     .paleta.larga { width: 32; }
     .paleta > .lista { height: 1fr; margin-top: 1; }
     #cores_hex_linha { height: 1; margin-top: 1; display: none; }
+    #crt_linha { margin-top: 1; display: none; }
+    #crt_linha > Label { width: 14; }
+    #crt_linha > Select { width: 20; }
     #cores_hex_linha.ativa { display: block; }
     #cores_hex_rotulo { width: auto; margin-right: 1; color: $text-muted; }
     #cores_hex { width: 1fr; }
@@ -1639,6 +1806,10 @@ class Discos(App):
     #np_logo { width: 16; height: 100%; }
     #np_fila_t { margin-top: 1; }
     #np_fila { height: 1fr; min-height: 3; text-wrap: nowrap; text-overflow: ellipsis; }
+    #np_vlista { display: none; height: 1fr; margin-right: 4; }
+    #np_vfila { height: 1fr; text-wrap: nowrap; text-overflow: ellipsis; }
+    #np_vcaixa { display: none; height: 1fr; margin-top: 1; align: center middle; }
+    #np_vinil { width: 16; height: 8; }
     #menu { text-wrap: nowrap; text-overflow: ellipsis; }
     #fonte_lista { height: auto; max-height: 8; margin-bottom: 1; }
     """
@@ -1648,7 +1819,15 @@ class Discos(App):
         self.cfg = le_config()
         self.aplica_cores(salva=False)
         self.info = {"tipo": "?"}
-        self.edicoes, self.duracoes, self.discid = [], {}, None
+        self.edicoes, self.duracoes, self.discid, self.toc = [], {}, None, None
+        self.leitor, self.lendo_foto = None, False  # modelo de visão do Ollama (busca por foto)
+        # vinil: a sessão de gravação (lados já gravados), o medidor e o gravador
+        self.vin = {"sessao": None, "gravados": {}, "edicoes": [], "entradas": []}
+        self.captura, self.gravando, self.vin_nivel, self.vin_maximo = None, None, None, None
+        self.proc_grav = None  # o processo que está gravando (o do medidor é outro)
+        self.vin_teste = None  # o pico mais alto medido sem gravar: o teste do ganho antes de gravar
+        self.vin_picos = []  # os picos do teste (um a cada 0,1 s), para não contar um estalo sozinho
+        self.vin_clipe = [0.0, 0.0]  # até quando o aviso de clipe fica aceso, em cada canal
         self.proc = None
         self.args_tarefa = []
         self.origens = {}
@@ -1667,8 +1846,13 @@ class Discos(App):
         self.videoteca = []
         self.visual = self.cfg.get("visual") if self.cfg.get("visual") in dict(VISUAIS) else "barras"
         self.np_aberto, self.np_tam, self.np_antes, self.np_faixa = False, None, None, None
+        self.np_marca, self.np_opcoes, self.np_scan = None, [], None  # música do lado de vinil; o que cada linha da fila faz
+        self.virada, self.quadros_vir, self._vir_enviada = None, {}, None  # o disco virando entre um lado e outro
         self._esp = (None, None)  # (motor, ligado): o que foi pedido ao motor
         self.logo_tam, self.logo_quadros, self.logo_k, self._logo_enviado = None, {}, 0, None
+        # o player de um vinil: lista à esquerda, o disco com a arte no selo girando à direita
+        self.np_vinil_modo, self.np_selo, self.vinil_png, self.vinil_tam = False, None, {}, None
+        self.vinil_k, self._vinil_mostrado = 0, None
         self._logo_mostrado, self._menu_com_fila, self._larg_fila = None, False, 0
         self.fase_scan, self.np_titulo_txt = 0, ""
         self.lista_auto = False  # lista de álbuns recolhida sozinha (fora dela, dentro de um álbum)
@@ -1758,6 +1942,47 @@ class Discos(App):
                         yield Button("↓ gravar", variant="primary", id="b_cd", disabled=True)
                         yield Button("todas / nenhuma", id="b_todas")
                     yield SelectionList(id="c_faixas")
+                with Rolagem(id="vinil", classes="pagina"):
+                    with Horizontal(classes="linha"):
+                        yield Label("entrada")
+                        yield Select([], classes="compacto", prompt="nenhuma entrada de áudio", id="v_entrada")
+                    with Horizontal(classes="linha"):
+                        yield Label("qualidade")
+                        yield Select([], classes="compacto", prompt="—", id="v_qualidade")
+                    with Horizontal(classes="opcao"):
+                        yield Checkbox("filtro subsônico", value=True, id="v_subsonico", classes="compacto")
+                        yield Static("corta o ronco abaixo de 20 Hz (empeno do disco, motor)",
+                                     classes="nota dica_lado ativa")
+                    yield Static(id="v_medidor")
+                    with Horizontal(classes="acoes"):
+                        yield Button("↺ testar o nível de novo", id="v_zera")
+                        yield Button("buscar por foto", id="v_foto")
+                    with Horizontal(classes="linha", id="v_linha_edicao"):
+                        yield Label("edição")
+                        yield Select([], classes="compacto", prompt="—", id="v_edicao")
+                    with Horizontal(classes="linha"):
+                        yield Label("artista")
+                        yield Input(classes="compacto", id="v_artista")
+                    with Horizontal(classes="linha"):
+                        yield Label("álbum")
+                        yield Input(classes="compacto", id="v_album")
+                    with Horizontal(classes="linha"):
+                        yield Label("ano")
+                        yield Input(classes="compacto", id="v_ano", max_length=4)
+                    with Horizontal(classes="linha"):
+                        yield Label("lados")
+                        yield Select([(f"{n}  ({n // 2} disco{'s' * (n > 2)})", n) for n in (2, 4, 6, 8)],
+                                     value=2, allow_blank=False, classes="compacto", id="v_nlados")
+                    with Horizontal(classes="linha"):
+                        yield Label("gravar")
+                        yield Select([], classes="compacto", prompt="—", id="v_lado")
+                    yield Static(id="v_lados")
+                    with Horizontal(classes="botoes"):
+                        yield Button("● gravar", variant="primary", id="v_gravar")
+                        yield Button("■ parar", id="v_parar", disabled=True)
+                        yield Button("✓ concluir", id="v_concluir", disabled=True)
+                        yield Button("descartar tudo", id="v_descartar", disabled=True)
+                    yield Static(id="v_faixas", classes="nota")
                 with Rolagem(id="iso", classes="pagina"):
                     yield Static(id="i_disco", classes="titulo")
                     with Horizontal(classes="opcao"):
@@ -1801,6 +2026,11 @@ class Discos(App):
                     with Horizontal(id="cores_hex_linha"):
                         yield Label(id="cores_hex_rotulo")
                         yield Input(id="cores_hex", classes="compacto")
+                    with Horizontal(classes="linha", id="crt_linha"):  # só na janela
+                        yield Label("tela de tubo")
+                        yield Select([("desligada", "nada"), ("suave", "suave"), ("média", "media"),
+                                      ("forte", "forte")], allow_blank=False, value="media",
+                                     classes="compacto", id="crt_nivel")
                 with Vertical(id="fonte", classes="pagina"):
                     yield OptionList(id="fonte_lista", classes="lista")
                     yield Static(id="fonte_nota", classes="nota")
@@ -1842,7 +2072,10 @@ class Discos(App):
         if self.ponte:  # a barra da janela já mostra o nome: sem repetir logo abaixo
             self.screen_stack[0].query_one(Header).display = False
         self.set_interval(0.12, self.gira_logo)
+        self.set_interval(0.12, self.gira_vinil)
         self.set_interval(0.08, self.anda_scan)
+        self.set_interval(0.08, self.anda_virada)
+        self.set_interval(0.5, self.confere_medidor)
         try:  # título da aba do terminal (na janela própria, o GTK já cuida disso)
             self._driver.write(f"\x1b]2;{self.TITLE}\x07")
         except Exception:
@@ -1861,6 +2094,9 @@ class Discos(App):
         for p in self.paineis():
             self.mostra_album(p, None)
         self.mostra_playlists()
+        self.proximo_lado()
+        self.mostra_crt()
+        self.checa_leitor()
         self.atualiza_origens()
         self.le_deps()
         self.le_biblioteca()
@@ -1872,6 +2108,13 @@ class Discos(App):
     def on_unmount(self):
         if self.motor and self.motor.poll() is None:
             self.motor.terminate()
+        cap = self.captura
+        if cap and cap.poll() is None:  # gravando: o FLAC precisa ser fechado direito
+            self.para_captura(cap)
+            try:
+                cap.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                cap.kill()
         for proc in list(FILHOS):  # uma busca de ficha pode levar meio minuto: não segura a saída
             proc.kill()
 
@@ -2178,6 +2421,29 @@ class Discos(App):
 
     # ---------- cores ----------
 
+    def mostra_crt(self):
+        """A escolha da tela de tubo: só na janela (no terminal não há CRT)."""
+        linha = self.w("#crt_linha")
+        linha.display = bool(self.ponte)
+        v = self.cfg.get("crt", "media")
+        v = "media" if v is True else v if v in ("suave", "media", "forte") else "nada"
+        sel = self.w("#crt_nivel", Select)
+        if sel.value != v:
+            self.crt_carregando = True
+            sel.value = v
+
+    @on(Select.Changed, "#crt_nivel")
+    def troca_crt(self, e):
+        if getattr(self, "crt_carregando", False):
+            self.crt_carregando = False
+            return
+        if not isinstance(e.value, str):
+            return
+        self.cfg["crt"] = e.value if e.value != "nada" else False
+        grava_config(self.cfg)
+        if self.ponte:
+            self.ponte.manda(crt=e.value if e.value != "nada" else None)
+
     def aplica_cores(self, salva=True):
         cores = self.cfg["cores"]
         t = tema(cores)
@@ -2452,7 +2718,7 @@ class Discos(App):
         if tipo in ("cd", "dvd") and antes not in ("cd", "dvd"):
             self.entra_no_disco()
         if tipo != "cd":
-            self.edicoes, self.duracoes, self.discid = [], {}, None
+            self.edicoes, self.duracoes, self.discid, self.toc = [], {}, None, None
             self.w("#c_edicao").set_options([])
             self.w("#c_faixas").clear_options()
             self.w("#c_artista").value = self.w("#c_album").value = ""
@@ -2488,14 +2754,19 @@ class Discos(App):
             self.w("#disco_msg").update(f"erro: {escape(erro)}")
             return
         self.edicoes = ev["edicoes"]
-        self.discid = ev.get("discid")
+        self.discid, self.toc = ev.get("discid"), ev.get("toc")
         self.duracoes = {int(n): s for n, s in ev["duracoes"].items()}
+        self.lista_edicoes()
+        self.w("#b_cd").disabled = bool(self.proc)
+        self.checa_leitor()
+
+    def lista_edicoes(self):
         sel = self.w("#c_edicao")
-        sel.set_options([(" ".join(f"{x['artista']} - {x['album']} {x['data']} {x.get('pais', '')}".split()), k)
+        sel.set_options([(" ".join(f"{x['artista']} - {x['album']} {x['data']} {x.get('pais', '')}".split())
+                          + (" · lido da foto" if x.get("foto") == "lida" else ""), k)
                          for k, x in enumerate(self.edicoes)])
         sel.value = 0
         self.mostra_edicao(0)
-        self.w("#b_cd").disabled = bool(self.proc)
 
     @on(Select.Changed, "#c_edicao")
     def troca_edicao(self, e):
@@ -2525,7 +2796,7 @@ class Discos(App):
         self.album_cd = {
             "chave": "cd", "artista": x["artista"], "album": x["album"], "ano": x["data"][:4],
             "capa": str(capa) if capa else None, "destino": str(base) if base else None,
-            "mbid": x["id"], "discid": self.discid,
+            "mbid": x["id"], "discid": self.discid, "foto": x.get("foto"),
             "faixas": [{"uri": f"cdda://{n}", "arq": None, "n": n, "dur": seg,
                         "album": x["album"], "ano": x["data"][:4],
                         "titulo": x["faixas"].get(str(n), [f"Faixa {n}"])[0],
@@ -2567,6 +2838,133 @@ class Discos(App):
         if not alb.get("capa") and alb["mbid"] and self.biblioteca_lida and not alb.get("buscou"):
             alb["buscou"] = True
             self.baixa_capa(alb, alb["mbid"])
+
+    # ---------- busca por foto: capa, encarte ou o próprio CD ----------
+
+    @work(thread=True, exclusive=True, group="leitor")
+    def checa_leitor(self):
+        ev, _ = roda_json("leitor")
+        self.call_from_thread(self.leitor_chegou, ev.get("modelo"))
+
+    def leitor_chegou(self, modelo):
+        self.leitor = modelo
+        self.botoes_foto(self.w("#painel_cd", PainelAlbum))
+        self.atualiza_vinil()
+
+    def botoes_foto(self, painel):
+        """No CD do drive: buscar por foto (se há o leitor) e, numa edição achada pela foto, o link
+        para associar o disco a ela no MusicBrainz (da próxima vez, ele é reconhecido direto)."""
+        alb = painel.album
+        cd = bool(alb) and alb["chave"] == "cd"
+        b = painel.query_one(".b_foto", Button)
+        b.display = cd and bool(self.leitor)
+        b.disabled = self.lendo_foto
+        b.label = "lendo a foto…" if self.lendo_foto else "buscar por foto"
+        painel.query_one(".b_associar").display = cd and alb.get("foto") == "musicbrainz" \
+            and bool(self.toc and self.discid)
+
+    def pede_fotos(self):
+        self.fotos_do_disco("fotos do CD", "capa, contracapa, encarte ou o disco", self.busca_foto)
+
+    def fotos_do_disco(self, titulo, dica, recebeu):
+        """Primeiro o celular (QR); embaixo, os arquivos do computador."""
+        def resp(r):
+            if r == "arquivo":
+                self.pede_arquivo(f"{titulo} ({dica})", recebeu, varios=True)
+            elif r:
+                recebeu(r)
+        self.push_screen(FotoCelular(titulo, dica, self.cfg["cores"]), resp)
+
+    def soltou(self, caminhos):
+        """Arquivos arrastados para a janela (ou colados no terminal): fotos do CD no drive ou,
+        na página do vinil, do vinil."""
+        fotos = [c for c in caminhos if Path(c).suffix.lower() in (".jpg", ".jpeg", ".png", ".webp")]
+        if not fotos:
+            if caminhos:
+                self.notify("solte fotos em JPEG, PNG ou WebP.", severity="warning")
+            return
+        if isinstance(self.screen, FotoCelular):
+            self.screen.dismiss(fotos)
+        elif self.w("#paginas").current == "vinil":
+            self.busca_foto_vinil(fotos)
+        else:
+            self.busca_foto(fotos)
+
+    def busca_foto(self, fotos):
+        if not fotos:
+            return
+        if self.info.get("tipo") != "cd" or not self.duracoes:
+            self.notify("coloque o CD no drive para buscar pela foto.", severity="warning")
+            return
+        if not self.leitor:
+            self.notify(f"a busca por foto precisa do Ollama rodando, com o modelo {disco.MODELO_VISAO}.",
+                        severity="warning")
+            return
+        if self.lendo_foto:
+            return
+        if len(fotos) > disco.MAX_FOTOS:
+            self.notify(f"no máximo {disco.MAX_FOTOS} fotos: ficaram as primeiras.", severity="warning")
+            fotos = fotos[:disco.MAX_FOTOS]
+        self.lendo_foto = True
+        self.botoes_foto(self.w("#painel_cd", PainelAlbum))
+        self.notify("lendo a foto e procurando no MusicBrainz…")
+        self.le_fotos(self.leitura, fotos)
+
+    @work(thread=True, group="foto")
+    def le_fotos(self, vez, fotos):
+        args = ["foto", *fotos, "--duracoes=" + ",".join(str(s) for _, s in sorted(self.duracoes.items()))]
+        args += [f"--discid={self.discid}"] if self.discid else []
+        with self.trava_mb:
+            ev, erro = roda_json(*args)
+        self.call_from_thread(self.foto_chegou, vez, ev, erro)
+
+    def foto_chegou(self, vez, ev, erro):
+        self.lendo_foto = False
+        self.botoes_foto(self.w("#painel_cd", PainelAlbum))
+        if vez != self.leitura or self.info.get("tipo") != "cd":
+            return  # o disco saiu enquanto lia
+        if not ev:
+            self.notify(f"erro: {escape(erro)}", severity="error", timeout=10)
+            return
+        novas = ev["edicoes"]
+        ids = {x["id"] for x in novas if x["id"]}
+        # as achadas pela foto na frente; as do disc ID continuam; a ficha "lida" substitui a vazia
+        self.edicoes = [x for x in novas if x["id"]] + [x for x in self.edicoes if x["id"] and x["id"] not in ids] \
+            + [x for x in novas if not x["id"]]
+        self.lista_edicoes()
+        lido, n = ev.get("lido", {}), len(self.duracoes)
+        if ids:
+            texto = "1 edição do MusicBrainz confere com o disco." if len(ids) == 1 else \
+                f"{len(ids)} edições do MusicBrainz conferem com o disco: escolha em CD → FLAC, na edição."
+        else:
+            texto = "o MusicBrainz não tem este disco: a ficha ficou com o que a foto mostra."
+            if lido.get("faixas") and len(lido["faixas"]) != n:
+                texto += f" a foto mostra {len(lido['faixas'])} faixas e o CD tem {n}: os títulos ficaram de fora."
+        self.notify(escape(texto), timeout=10)
+
+    def associa_mb(self):
+        alb = self.album_cd
+        if not (alb and self.toc and self.discid):
+            return
+        url = (f"https://musicbrainz.org/cdtoc/attach?id={urllib.parse.quote(self.discid)}"
+               f"&tracks={len(self.duracoes)}&toc={self.toc}")
+        erro = disco.plat.abre(url)
+        if erro:
+            self.notify(f"erro: {escape(erro)}", severity="error")
+        else:
+            self.notify(escape(f"no site, procure {alb['artista']} - {alb['album']} e escolha esta edição: "
+                               "da próxima vez o CD é reconhecido sozinho."), timeout=12)
+
+    def on_paste(self, e):
+        """Arquivo arrastado para o terminal chega como texto colado: caminhos, um por linha ou
+        entre aspas. Num campo de texto, o próprio campo fica com ele."""
+        try:
+            partes = shlex.split(e.text)
+        except ValueError:
+            return
+        caminhos = [urllib.parse.unquote(p[7:]) if p.startswith("file://") else p for p in partes]
+        if caminhos and all(os.path.isfile(c) for c in caminhos):
+            self.soltou(caminhos)
 
     def atualiza_caixa_drive(self):
         """入 ON com o drive vazio (ou a bandeja aberta), 切 OFF sem drive; com disco, o título."""
@@ -2775,8 +3173,7 @@ class Discos(App):
         textos = []
         for a in self.biblioteca:
             fx = a["faixas"]
-            resto = " · ".join(filter(None, [a["ano"], f"{len(fx)} faixa{'s' * (len(fx) != 1)}",
-                                             tempo(sum(f["dur"] for f in fx))]))
+            resto = " · ".join(filter(None, [a["ano"], quantas(fx), tempo(sum(f["dur"] for f in fx))]))
             textos.append(((GRAVADO if a.get("gravado") else "") + escape(a["album"]), escape(a["artista"]), resto))
         chaves = [a["chave"] for a in self.biblioteca]
         k = chaves.index(antes) if antes in chaves else 0
@@ -2861,8 +3258,10 @@ class Discos(App):
     def mostra_album(self, painel, alb):
         painel.album = alb
         q = painel.query_one
-        for b in (".b_tocar", ".b_pl", ".b_ficha", ".b_remover"):
+        for b in (".b_tocar", ".b_pl", ".b_ficha", ".b_remover", ".b_foto", ".b_associar"):
             q(b).display = bool(alb)
+        # um vinil do catálogo: tirar o silêncio das pontas dos lados (os gravados antes do corte atual)
+        q(".b_cortar").display = bool(alb) and bool(alb.get("vinil")) and painel.id == "painel_bib"
         if not alb:
             vazio = painel.id == "painel_bib"
             q(".nome").update("nenhum álbum ainda" if vazio else "")
@@ -2878,8 +3277,9 @@ class Discos(App):
         q(".artista").update(escape(alb["artista"]))
         origem = "no drive" if alb["chave"] == "cd" else ""
         q(".meta").update(" · ".join(filter(None, [
-            alb["ano"], f"{len(fx)} faixa{'s' * (len(fx) != 1)}", tempo(sum(f["dur"] for f in fx)), origem])))
+            alb["ano"], quantas(fx), tempo(sum(f["dur"] for f in fx)), origem])))
         q(".b_pl").display = q(".b_remover").display = alb["chave"] != "cd"  # o CD no drive não sai
+        self.botoes_foto(painel)
         lista = q(".faixas", OptionList)
         lista.clear_options()
         larg = self.coluna(fx, lista)
@@ -2894,11 +3294,15 @@ class Discos(App):
         Com a lista à vista, cabe na largura dela: número, duração e o + ficam na mesma linha."""
         larg = lista.scrollable_content_region.width if lista is not None else 0
         teto = max(min(48, (larg - 16) if larg else self._larg_detalhe - 12), 12)
-        return min(max((cell_len(f["titulo"]) for f in faixas), default=0), teto)
+        titulos = [cell_len(f["titulo"]) for f in faixas]
+        titulos += [cell_len(m["titulo"]) + 4 for f in faixas for m in f.get("marcas") or []]
+        return min(max(titulos, default=0), teto)
 
     def numero_faixa(self, f, alb, k, total):
         if k is not None:
             return f"{k + 1:0{max(2, len(str(total)))}d}"
+        if f.get("lado"):
+            return f["lado"].ljust(2)
         num = f"{f['n']:02d}"
         if alb and len({x.get("disco", 1) for x in alb["faixas"]}) > 1:
             num = f"{f.get('disco', 1)}-{num}"
@@ -2928,7 +3332,17 @@ class Discos(App):
             extra = f["artista"]
         cabe = self._larg_detalhe - larg - 15  # o que sobra para o artista
         extra = f"   [dim]{escape(extra)}[/]" if extra and cabe >= min(cell_len(extra), 24) else ""
-        return f"{num}  {titulo}  [dim]{tempo(f['dur']).rjust(5)}[/]{mais}{extra}"
+        linha = f"{num}  {titulo}  [dim]{tempo(f['dur']).rjust(5)}[/]{mais}{extra}"
+        if f.get("marcas") and alb is not None:  # lado de vinil: as músicas embaixo, como no encarte
+            atual = self.marca_atual(f) if self.faixa_tocando(f) else None
+            for i, m in enumerate(f["marcas"]):
+                t = m["titulo"]
+                cabe_t = max(larg - 4, 4)
+                t = set_cell_size(t, cabe_t - 1) + "…" if cell_len(t) > cabe_t else t + " " * (cabe_t - cell_len(t))
+                pos = (m.get("pos") or f"{f['lado']}{i + 1}").ljust(3)
+                corpo = f"{escape(t)}  {tempo(m['dur']).rjust(5)}"
+                linha += f"\n    [dim]{escape(pos)}[/] " + (f"[b]{corpo}[/b]" if i == atual else f"[dim]{corpo}[/]")
+        return linha
 
     def faixa_tocando(self, f):
         return bool(self.fila) and f.get("uri") == self.fila.atual().get("uri")
@@ -2937,6 +3351,9 @@ class Discos(App):
         """A faixa tocando: um retângulo de fundo próprio com uma faixa de luz passando, como o
         scan de uma TV antiga. No cursor, o fundo é a cor de destaque, como nas outras linhas."""
         t = Text.from_markup(conteudo) if isinstance(conteudo, str) else conteudo.copy()
+        if "\n" in t.plain:  # lado de vinil: o scan fica na linha do lado; as músicas seguem embaixo
+            primeira, *resto = t.split("\n", include_separator=False)
+            return Text("\n").join([self.com_scan(primeira, larg, no_cursor), *resto])
         t.no_wrap = True
         if t.cell_len > larg:
             t.truncate(larg, overflow="ellipsis")
@@ -2961,15 +3378,11 @@ class Discos(App):
             tit = self.w("#np_titulo")
             if tit.size.width:
                 tit.update(self.com_scan(self.np_titulo_txt, tit.size.width))
-            fila = self.w("#np_fila", OptionList)
-            if fila.option_count and fila.scrollable_content_region.width:
-                k = self.fila.pos
-                x = self.fila.faixas[self.fila.ordem[k]]
-                larg = max(12, fila.size.width - 12)
-                tit_f = escape(x["titulo"] if cell_len(x["titulo"]) <= larg else set_cell_size(x["titulo"], larg - 1) + "…")
-                fila.replace_option_prompt_at_index(0, self.com_scan(f"[b]再生中  {tit_f}[/b]   {tempo(x['dur'])}",
-                                                                      fila.scrollable_content_region.width,
-                                                                      fila.highlighted == 0))
+            fila = self.lista_np()
+            if self.np_scan and self.np_scan[0] < fila.option_count and fila.scrollable_content_region.width:
+                k, texto = self.np_scan
+                fila.replace_option_prompt_at_index(k, self.com_scan(texto, fila.scrollable_content_region.width,
+                                                                      fila.highlighted == k))
         listas = [(p.query_one(".faixas", OptionList), p.album["faixas"], p.album) for p in self.paineis() if p.album]
         listas.append((self.w("#pl_faixas", OptionList), self.pl_faixas, None))
         for lista, faixas, alb in listas:
@@ -3050,7 +3463,13 @@ class Discos(App):
         """Diz à janela onde está a capa visível (ou que não há), só quando muda."""
         estado = None
         tela = self.screen
+        vir = None
         if not isinstance(tela, ModalScreen):
+            dv = self.w("#np_vinil")
+            r = dv.content_region
+            if self.virada and tela is self.screen_stack[0] and visivel(dv) and r.width and r.height:
+                vir = {"x": r.x, "y": r.y, "w": r.width, "h": r.height,
+                       "de": disco.svg_lado(self.virada["de"]), "para": disco.svg_lado(self.virada["para"])}
             for capa in tela.query(Capa):
                 arq = (capa.alvo or {}).get("capa")
                 r = capa.content_region
@@ -3068,13 +3487,25 @@ class Discos(App):
             self.ponte.manda(capa=estado)
         logo = None
         lw = self.w("#np_logo")
-        if tela is self.screen_stack[0] and self.visual == "logo" and visivel(lw):
+        dv = self.w("#np_vinil")
+        if tela is self.screen_stack[0] and self.np_vinil_modo and not self.virada and visivel(dv):
+            r = dv.content_region
+            png = self.vinil_png.get(self.np_selo)
+            if not png:
+                self.pede_disco_vinil()
+            elif r.width and r.height:
+                logo = {"x": r.x, "y": r.y, "w": r.width, "h": r.height, "gira": bool(self.fila) and self.tocando,
+                        "arq": png[0], "brilho": png[1]}
+        elif tela is self.screen_stack[0] and self.visual == "logo" and visivel(lw):
             r = lw.content_region
             if r.width and r.height:
                 logo = {"x": r.x, "y": r.y, "w": r.width, "h": r.height, "gira": bool(self.fila) and self.tocando}
         if logo != self._logo_enviado:
             self._logo_enviado = logo
             self.ponte.manda(logo=logo)
+        if vir != self._vir_enviada:
+            self._vir_enviada = vir
+            self.ponte.manda(virada=vir)
 
     def msg_janela(self, d):
         if "celula" in d:
@@ -3084,12 +3515,15 @@ class Discos(App):
                 self.tam_dvd = None
                 for p in self.paineis():
                     p.tam_capa = None
-                self.np_tam = self.logo_tam = None
+                self.np_tam = self.logo_tam = self.vinil_tam = None
                 self.ajusta_layout()
         if "arquivo" in d:
-            resposta = self.pedidos.pop(d["arquivo"].get("id"), None)
+            resposta, varios = self.pedidos.pop(d["arquivo"].get("id"), (None, False))
             if resposta:
-                resposta(d["arquivo"].get("caminho"))
+                caminho = d["arquivo"].get("caminho")
+                resposta((d["arquivo"].get("caminhos") or ([caminho] if caminho else None)) if varios else caminho)
+        if "soltou" in d:
+            self.soltou(d["soltou"])
 
     def ver_capa(self, alvo):
         """Abre a capa inteira no visualizador de imagens do sistema."""
@@ -3103,30 +3537,36 @@ class Discos(App):
 
     # ---------- escolher capa ----------
 
-    def pede_arquivo(self, titulo, resposta, pasta=False, tipos=None):
+    def pede_arquivo(self, titulo, resposta, pasta=False, tipos=None, varios=False):
         """Escolha de imagem, pasta ou arquivo de `tipos` (extensões, como ["iso", "mkv"]): o
-        diálogo da janela, o zenity, ou digitar o caminho."""
+        diálogo da janela, o zenity, ou digitar o caminho. Com `varios`, várias fotos (JPEG, PNG ou
+        WebP), e a resposta recebe uma lista."""
         if self.ponte:
             self.n_capa += 1
-            self.pedidos[self.n_capa] = resposta
+            self.pedidos[self.n_capa] = (resposta, varios)
             self.ponte.manda(escolhe_arquivo={"id": self.n_capa, "titulo": titulo, "pasta": pasta,
-                                              "tipos": tipos or []})
+                                              "tipos": tipos or [], "varios": varios})
         elif shutil.which("zenity") and (os.environ.get("WAYLAND_DISPLAY") or os.environ.get("DISPLAY")):
-            self.zenity(titulo, resposta, pasta, tipos)
+            self.zenity(titulo, resposta, pasta, tipos, varios)
         else:
             oque = "caminho da pasta" if pasta else f"caminho do arquivo ({', '.join(tipos).upper()})" if tipos \
                 else "caminho da imagem (JPEG ou PNG)"
             self.push_screen(PedeNome(f"{escape(titulo)}: {oque}"),
-                             lambda c: resposta(os.path.expanduser(c) if c else None))
+                             lambda c: resposta(([os.path.expanduser(c)] if varios else os.path.expanduser(c))
+                                                if c else None))
 
     @work(thread=True, group="zenity")
-    def zenity(self, titulo, resposta, pasta=False, tipos=None):
+    def zenity(self, titulo, resposta, pasta=False, tipos=None, varios=False):
         padroes = " ".join(f"*.{x} *.{x.upper()}" for x in tipos or [])
+        imagens = "*.jpg *.jpeg *.png *.JPG *.JPEG *.PNG" + (" *.webp *.WEBP" if varios else "")
         filtro = ["--directory"] if pasta else [f"--file-filter={'/'.join(tipos).upper()} | {padroes}"] if tipos \
-            else ["--file-filter=Imagens | *.jpg *.jpeg *.png *.JPG *.JPEG *.PNG"]
+            else [f"--file-filter=Imagens | {imagens}"]
+        if varios:
+            filtro += ["--multiple", "--separator=\n"]
         r = subprocess.run(["zenity", "--file-selection", f"--title={titulo}", *filtro],
                            capture_output=True, text=True)
-        self.call_from_thread(resposta, r.stdout.strip() or None)
+        saida = r.stdout.strip()
+        self.call_from_thread(resposta, (saida.splitlines() if varios else saida) or None)
 
     def escolhe_capa(self, alvo):
         if not alvo or not alvo.get("destino"):
@@ -3345,11 +3785,18 @@ class Discos(App):
             self.fila.pos += 1
             self.seg = 0
             prox = self.fila.proxima()
-            self.motor_cmd(c="prox", uri=prox["uri"] if prox else None)
+            self.motor_cmd(c="prox", uri=prox["uri"] if prox and not self.lado_seguinte() else None)
             self.depois_de_trocar()
         elif ev == "fim":
+            if self.lado_seguinte():  # acabou um lado do vinil: o disco vira e espera o play
+                self.comeca_virada()
+                return
             self.fila = None
             self.depois_de_trocar()
+        elif ev == "virada":
+            chave = self.quadros_vir.pop(("pedido", d.get("id")), None)
+            if chave:
+                self.quadros_vir[chave] = d.get("quadros") or []
         elif ev == "erro" and self.fila:
             self.notify(f"erro: {escape(d.get('texto', ''))} ({escape(self.fila.atual()['titulo'])})",
                         severity="error")
@@ -3362,6 +3809,8 @@ class Discos(App):
         elif ev == "esp":
             if self.w("#paginas").current == "agora":
                 self.w("#np_esp", Espectro).recebe(d.get("v") or [])
+        elif ev == "disco_vinil":
+            self.vinil_png[d.get("selo")] = (d["arq"], d["brilho"])
         elif ev == "logo":
             chave = self.logo_quadros.pop(("pedido", d.get("id")), None)
             if chave:
@@ -3370,7 +3819,8 @@ class Discos(App):
             chave, capa, alvo = self.capa_pedida.pop(d.get("id"), (None, None, None))
             if chave:
                 self.capas[chave] = d.get("celulas")
-                if capa.alvo is alvo and (capa.styles.width.value, capa.styles.height.value) == chave[2:]:
+                if capa.alvo is alvo and (capa.styles.width.value, capa.styles.height.value) == chave[2:] \
+                        and not (self.virada and capa.id == "np_capa"):
                     capa.mostra(d.get("celulas"))
 
     def toca(self, fila):
@@ -3383,12 +3833,75 @@ class Discos(App):
         self.abre_tela_tocando()
 
     def toca_atual(self):
+        if self.virada:  # a capa volta para o lugar do disco virando
+            self.virada, self.np_faixa = None, None
         f, prox = self.fila.atual(), self.fila.proxima()
         self.n_toca += 1
-        self.motor_cmd(c="toca", n=self.n_toca, uri=f["uri"], prox=prox["uri"] if prox else None)
+        # entre os lados de um vinil não há emenda: o lado acaba e o disco vira
+        self.motor_cmd(c="toca", n=self.n_toca, uri=f["uri"],
+                       prox=prox["uri"] if prox and not self.lado_seguinte() else None)
         self.atualiza_espectro()  # o motor pode ter sido reaberto
         self.seg, self.dur, self.tocando = 0.0, f["dur"], True
         self.depois_de_trocar()
+
+    # ---------- vinil: lados inteiros e o disco virando ----------
+
+    def lado_seguinte(self):
+        """O próximo lado do mesmo vinil, se a fila está num lado e o que vem é o outro."""
+        if not self.fila:
+            return None
+        f, prox = self.fila.atual(), self.fila.proxima()
+        if f.get("lado") and prox and prox.get("lado") and f.get("arq") and prox.get("arq") \
+                and Path(f["arq"]).parent == Path(prox["arq"]).parent:
+            return prox
+        return None
+
+    def comeca_virada(self):
+        de = self.fila.atual()["lado"]
+        self.fila.pos += 1
+        para = self.fila.atual()["lado"]
+        self.n_toca += 1  # o que ainda vier do lado que acabou é descartado
+        self.virada = {"de": de, "para": para, "k": -5, "mostrado": None}  # -5: um instante parado antes de virar
+        self.seg, self.dur, self.tocando = 0.0, self.fila.atual()["dur"], False
+        self.depois_de_trocar()
+        self.atualiza_tela(tudo=True)
+
+    def marca_atual(self, f):
+        """Qual música do lado está tocando, pelo tempo."""
+        marcas = f.get("marcas") or []
+        if not marcas or self.virada:
+            return None
+        return max((i for i, m in enumerate(marcas) if m["t"] <= self.seg + 0.5), default=0)
+
+    def anda_virada(self):
+        """No terminal, a animação da virada na caixa da capa do player, um quadro por vez; o
+        último (o disco parado no lado novo) fica até o play. Na janela, ela desenha sozinha."""
+        v = self.virada
+        if not v or self.ponte or self.w("#paginas").current != "agora":
+            return
+        capa = self.w("#np_vinil", LogoDisco)  # no lugar do disco que gira
+        larg, alt = capa.styles.width, capa.styles.height
+        if not visivel(capa) or not larg or not alt:
+            return
+        self._vinil_mostrado = None  # depois da virada, o disco volta a ser desenhado
+        chave = (int(larg.value), int(alt.value), self.cfg["cores"]["fundo"], v["de"], v["para"])
+        quadros = self.quadros_vir.get(chave)
+        if quadros is None:
+            if ("pedindo", chave) not in self.quadros_vir:
+                self.n_capa += 1
+                self.quadros_vir[("pedindo", chave)] = True
+                self.quadros_vir[("pedido", self.n_capa)] = chave
+                self.motor_cmd(c="virada", id=self.n_capa, de=v["de"], para=v["para"], larg=chave[0],
+                               alt=chave[1], fundo=chave[2], modo=MODO_CAPA)
+            return
+        if not quadros:
+            return
+        k = min(max(v["k"], 0), len(quadros) - 1)
+        if v["mostrado"] != (chave, k):
+            v["mostrado"] = (chave, k)
+            capa.update(texto_celulas(quadros[k]))
+        if v["k"] < len(quadros) - 1:
+            v["k"] += 1
 
     def depois_de_trocar(self):
         self.atualiza_tocando()
@@ -3418,7 +3931,7 @@ class Discos(App):
             self.ajusta_layout()
             self.atualiza_tela(tudo=True)
             self.atualiza_espectro()
-        self.w("#np_fila").focus()
+        self.lista_np().focus()
 
     def action_tela_tocando(self):
         self.abre_tela_tocando()
@@ -3474,7 +3987,22 @@ class Discos(App):
         tam = (cols, linhas) if linhas >= 6 and cols >= 10 else None
         alt_vis = max(3, min(10, H // 4))
         caixa = self.w("#np_visual")
-        caixa.display = self.visual != "nada"
+        caixa.display = self.visual != "nada" and not self.np_vinil_modo
+        if self.np_vinil_modo:
+            self.w("#np_vlista").styles.width = max(30, int(W * 0.42))
+            vc = self.w("#np_vcaixa")
+            if vc.size.width and vc.size.height >= 4:
+                alt = vc.size.height
+                larg = round(alt * razao)
+                if larg > vc.size.width:
+                    larg = vc.size.width
+                    alt = max(4, round(larg / razao))
+                disco_ = self.w("#np_vinil", LogoDisco)
+                disco_.styles.width, disco_.styles.height = larg, alt
+                if (larg, alt) != self.vinil_tam:
+                    self.vinil_tam = (larg, alt)
+                    self.vinil_k, self._vinil_mostrado = 0, None
+                    disco_.update("")
         caixa.styles.height = alt_vis
         self.w("#np_esp").display = self.visual == "barras"
         logo = self.w("#np_logo", LogoDisco)
@@ -3485,10 +4013,74 @@ class Discos(App):
             self.logo_tam = lado
             self.logo_k, self._logo_mostrado = 0, None
             logo.update("")
-        larg_fila = self.w("#np_fila").size.width
+        larg_fila = self.lista_np().size.width
         if tam != self.np_tam or larg_fila != self._larg_fila:
             self.np_tam, self._larg_fila = tam, larg_fila
             self.atualiza_tela(tudo=True)
+
+    def lista_np(self):
+        """A lista do player: à direita, embaixo; num vinil, à esquerda, no lugar da capa."""
+        return self.w("#np_vfila" if self.np_vinil_modo else "#np_fila", OptionList)
+
+    def lista_np_t(self):
+        return self.w("#np_vfila_t" if self.np_vinil_modo else "#np_fila_t")
+
+    def aplica_modo_np(self, vinil):
+        if vinil == self.np_vinil_modo:
+            return
+        tinha_foco = self.focused is self.lista_np()
+        self.np_vinil_modo = vinil
+        self.w("#np_vlista").display = self.w("#np_vcaixa").display = vinil
+        self.w("#np_fila_t").display = self.w("#np_fila").display = not vinil
+        self.np_tam, self._larg_fila = None, None
+        if tinha_foco:
+            self.lista_np().focus()
+        self.call_after_refresh(self.ajusta_np)
+
+    def selo_de(self, alb):
+        """A arte do selo: selo.jpg (ou .png) na pasta do álbum, se houver; senão a capa."""
+        capa = (alb or {}).get("capa")
+        if not capa:
+            return None
+        return next((str(c) for c in (Path(capa).with_name("selo.jpg"), Path(capa).with_name("selo.png"))
+                     if c.exists()), capa)
+
+    def pede_disco_vinil(self):
+        selo = self.np_selo
+        if selo in self.vinil_png or self.vinil_png.get(("pedindo", selo)):
+            return
+        self.vinil_png[("pedindo", selo)] = True
+        self.motor_cmd(c="disco_vinil", selo=selo)
+
+    def gira_vinil(self):
+        """No terminal, o disco do vinil gira trocando os quadros que o motor desenhou."""
+        if self.ponte or not self.np_vinil_modo or self.virada or not self.vinil_tam:
+            return
+        w = self.w("#np_vinil", LogoDisco)
+        if not visivel(w):
+            return
+        png = self.vinil_png.get(self.np_selo)
+        if not png:
+            self.pede_disco_vinil()
+            return
+        chave = ("vinil", self.vinil_tam, self.cfg["cores"]["fundo"], png[0])
+        quadros = self.logo_quadros.get(chave)
+        if quadros is None:
+            if ("pedindo", chave) not in self.logo_quadros:
+                self.n_capa += 1
+                self.logo_quadros[("pedindo", chave)] = True
+                self.logo_quadros[("pedido", self.n_capa)] = chave
+                larg, alt = self.vinil_tam
+                self.motor_cmd(c="logo", id=self.n_capa, svg=png[0], brilho=png[1], larg=larg, alt=alt,
+                               fundo=chave[2], modo=MODO_CAPA)
+            return
+        if not quadros:
+            return
+        if self.tocando:  # pausado, o disco para onde estava
+            self.vinil_k = (self.vinil_k + 1) % len(quadros)
+        if self._vinil_mostrado != (chave, self.vinil_k):
+            self._vinil_mostrado = (chave, self.vinil_k)
+            w.update(texto_celulas(quadros[self.vinil_k % len(quadros)]))
 
     def gira_logo(self):
         """No terminal, o disco gira trocando os quadros em blocos que o motor desenhou."""
@@ -3551,10 +4143,21 @@ class Discos(App):
         self.action_aleatorio()
         self.atualiza_tela(tudo=True)
 
-    @on(OptionList.OptionSelected, "#np_fila")
+    @on(OptionList.OptionSelected, "#np_fila, #np_vfila")
     def pula_para(self, e):
-        if self.fila and 0 < e.option_index < len(self.fila.ordem) - self.fila.pos:
-            self.fila.pos += e.option_index
+        if not self.fila or e.option_index >= len(self.np_opcoes):
+            return
+        oque, v = self.np_opcoes[e.option_index]
+        if oque == "marca":  # uma música do lado: o lado continua o mesmo arquivo, só muda o ponto
+            if self.virada:
+                self.toca_atual()
+                self.set_timer(0.4, lambda: self.motor_cmd(c="busca", seg=v))
+            else:
+                self.motor_cmd(c="busca", seg=v)
+            self.seg = v
+            self.atualiza_tocando()
+        elif 0 < v < len(self.fila.ordem) - self.fila.pos:
+            self.fila.pos += v
             self.toca_atual()
 
     def album_de(self, f):
@@ -3583,45 +4186,85 @@ class Discos(App):
         if not self.fila or self.w("#paginas").current != "agora":
             return
         f = self.fila.atual()
+        vir = self.virada
         self.w("#np_play").set_class(self.tocando, "ativa")
-        self.w("#np_pausa").set_class(not self.tocando, "ativa")
-        if tudo or self.np_faixa is not f:
-            self.np_faixa = f
+        self.w("#np_pausa").set_class(not self.tocando and not vir, "ativa")
+        mi = self.marca_atual(f)
+        marcas = f.get("marcas") or []
+        if tudo or self.np_faixa is not f or mi != self.np_marca:
+            self.np_faixa, self.np_marca = f, mi
             fila = self.fila
-            self.w("#np_album").update(escape(" · ".join(filter(None, [f["album"], f.get("ano")]))))
-            self.w("#np_artista").update(escape(f["artista"]))
+            lado = f"lado {f['lado']}" if f.get("lado") else ""
+            self.w("#np_album").update(escape(" · ".join(filter(None, [f["album"], f.get("ano"), lado]))))
+            self.w("#np_artista").update(escape(marcas[mi]["artista"] if mi is not None and marcas[mi]["artista"]
+                                                else f["artista"]))
             alb = self.album_de(f)
             capa = self.w("#np_capa", Capa)
-            if alb:
+            self.aplica_modo_np(bool(f.get("lado")))
+            if self.np_vinil_modo:  # a capa vai para o selo do disco que gira
+                capa.alvo, capa.display = None, False
+                self.np_selo = self.selo_de(alb)
+                if vir:
+                    vir["mostrado"] = None
+            elif alb:
                 self.mostra_capa(capa, alb, self.np_tam)
             else:
                 capa.alvo, capa.display = None, False
             cred = self.creditos_faixa(f, alb)[:5]
-            self.w("#np_creditos").update("\n".join(f"[dim]{escape(minuscula(p)).ljust(14)}[/]{escape(v)}" for p, v in cred))
-            self.w("#np_creditos").display = bool(cred)
+            texto_cred = "\n".join(f"[dim]{escape(minuscula(p)).ljust(14)}[/]{escape(v)}" for p, v in cred)
+            if vir:
+                texto_cred = f"o disco virou.  [b]▶[/b] toca o lado {escape(vir['para'])}"
+            self.w("#np_creditos").update(texto_cred)
+            self.w("#np_creditos").display = bool(texto_cred)
             alea = self.w("#np_alea", Button)
             alea.display = fila.modo == "playlist"
             alea.label = "random 入" if fila.aleatorio else "random 切"
-            lista = self.w("#np_fila", OptionList)
+            lista = self.lista_np()
             larg = max(12, lista.size.width - 12)
+            corta = lambda t, n=larg: escape(t if cell_len(t) <= n else set_cell_size(t, n - 1) + "…")
             restam = fila.ordem[fila.pos:]
             lista.clear_options()
+            self.np_opcoes, self.np_scan = [], None
+            if marcas:  # lado de vinil: as músicas dele, a que toca marcada; depois, os outros lados
+                for i, m in enumerate(marcas):
+                    pos = escape((m.get("pos") or f"{f['lado']}{i + 1}").ljust(3))
+                    if i == mi:
+                        texto = f"[b]再生中  {pos} {corta(m['titulo'], larg - 4)}[/b]   {tempo(m['dur'])}"
+                        self.np_scan = (len(self.np_opcoes), texto)
+                    else:
+                        texto = f"[dim]{pos}[/] {corta(m['titulo'], larg - 4)}   [dim]{tempo(m['dur'])}[/]"
+                        texto = f"[dim]{texto}[/]" if mi is not None and i < mi else texto
+                    lista.add_option(texto)
+                    self.np_opcoes.append(("marca", m["t"]))
             for j, i in enumerate(restam):
+                if marcas and j == 0:
+                    continue
                 x = fila.faixas[i]
-                tit = escape(x["titulo"] if cell_len(x["titulo"]) <= larg
-                             else set_cell_size(x["titulo"], larg - 1) + "…")
                 dur = tempo(x["dur"])
-                lista.add_option(f"[b]再生中  {tit}[/b]   {dur}" if j == 0 else f"[dim]{j:>2}[/]  {tit}   [dim]{dur}[/]")
-            lista.highlighted = 0
+                if j == 0:
+                    texto = f"[b]再生中  {corta(x['titulo'])}[/b]   {dur}"
+                    self.np_scan = (len(self.np_opcoes), texto)
+                else:
+                    texto = f"[dim]{j:>2}[/]  {corta(x['titulo'])}   [dim]{dur}[/]"
+                lista.add_option(texto)
+                self.np_opcoes.append(("fila", j))
+            if vir:
+                self.np_scan = None
+            lista.highlighted = mi or 0
             resto = sum(fila.faixas[i]["dur"] for i in restam[1:])
-            self.w("#np_fila_t").update(f"もうすぐ  {tempo(resto)}" if len(restam) > 1 else "")
-            self.np_titulo_txt = f"[b]{escape(f['titulo'])}[/b]"
+            self.lista_np_t().update(f"もうすぐ  {tempo(resto)}" if len(restam) > 1 else "")
+            titulo = f"lado {vir['para']}" if vir else marcas[mi]["titulo"] if mi is not None else f["titulo"]
+            self.np_titulo_txt = f"[b]{escape(titulo)}[/b]"
             self.anda_scan(passo=0)
         dur = self.dur or f["dur"]
-        n = f.get("n") or self.fila.pos + 1
-        estado = "▶ 再生" if self.tocando else "▮▮ 一時停止"
+        if mi is not None:
+            n = marcas[mi].get("pos") or f"{f['lado']}{mi + 1}"
+        else:
+            n = f.get("lado") or f.get("n") or self.fila.pos + 1
+        n = f"{n:02d}" if isinstance(n, int) else n.rjust(2)
+        estado = "◑ 裏返し" if vir else "▶ 再生" if self.tocando else "▮▮ 一時停止"
         estado += " " * (12 - cell_len(estado))  # o kanji ocupa duas colunas
-        self.w("#np_visor").update(f"{estado}  {n:02d}   {mmss2(self.seg)} / {mmss2(dur)}")
+        self.w("#np_visor").update(f"{estado}  {n}   {mmss2(self.seg)} / {mmss2(dur)}")
         self.w("#np_prog", ProgressBar).update(progress=min(self.seg / dur, 1) * 100 if dur else 0)
 
     def atualiza_tocando(self):
@@ -3632,7 +4275,10 @@ class Discos(App):
             return
         caixa.add_class("ativa")
         f = self.fila.atual()
-        self.w("#bt_nome", Letreiro).muda(f["titulo"])
+        mi = self.marca_atual(f)
+        nome = f"lado {self.virada['para']} · ▶ para tocar" if self.virada else \
+            f["marcas"][mi]["titulo"] if mi is not None else f["titulo"]
+        self.w("#bt_nome", Letreiro).muda(nome)
         self.w("#bt_comp", Letreiro).muda(self.compositor(f))
         dur = self.dur or f["dur"]
         self.w("#np_barra", ProgressBar).update(progress=min(self.seg / dur, 1) * 100 if dur else 0)
@@ -3650,13 +4296,16 @@ class Discos(App):
         return bool(self.fila) and self.fila.atual()["uri"].startswith("cdda:")
 
     def para_musica(self):
+        self.virada, self.np_faixa = None, None
         if self.motor and self.motor.poll() is None:
             self.motor_cmd(c="para")
         self.fila = None
         self.depois_de_trocar()
 
     def action_pausa(self):
-        if self.fila:
+        if self.virada:  # o disco já virou: o play começa o outro lado
+            self.toca_atual()
+        elif self.fila:
             self.motor_cmd(c="pausa")
 
     def action_parar(self):
@@ -3666,7 +4315,9 @@ class Discos(App):
     def action_proxima(self):
         if not self.fila:
             return
-        if self.fila.proxima():
+        if self.virada:  # o próximo é o lado que já está virado para cima
+            self.toca_atual()
+        elif self.fila.proxima():
             self.fila.pos += 1
             self.toca_atual()
 
@@ -3680,7 +4331,7 @@ class Discos(App):
             self.toca_atual()
 
     def action_busca(self, passo):
-        if self.fila:
+        if self.fila and not self.virada:
             dur = self.dur or self.fila.atual()["dur"]
             self.seg = max(0, min(self.seg + passo, dur - 1))
             self.motor_cmd(c="busca", seg=self.seg)
@@ -3990,6 +4641,10 @@ class Discos(App):
                                       "cancelar tarefa", "continuar"), resp)
 
     def action_sair(self):
+        if self.gravando:
+            self.push_screen(Confirma(f"gravando o lado {self.gravando}. o que já foi gravado fica salvo.",
+                                      "parar e sair", "continuar"), lambda sim: sim and self.exit())
+            return
         if not self.proc:
             self.exit()
             return
@@ -4003,7 +4658,8 @@ class Discos(App):
                          resp)
 
     def tipo_tarefa(self):
-        return {"mkv": "conversão", "importa-iso": "importação", "importa-musica": "importação"}.get(self.args_tarefa[:1][0] if self.args_tarefa
+        return {"mkv": "conversão", "importa-iso": "importação", "importa-musica": "importação",
+                "finaliza-vinil": "montagem do vinil", "recorta-lado": "corte do silêncio"}.get(self.args_tarefa[:1][0] if self.args_tarefa
                                                                     else "", "gravação")
 
     def ocupado(self):
@@ -4031,6 +4687,18 @@ class Discos(App):
     def lixeira(self, caminho):
         """Manda para a lixeira (dá para desfazer pelo Arquivos). Devolve o erro, ou None."""
         return disco.plat.lixeira(caminho)
+
+    def corta_silencio(self, alb):
+        if not alb or not alb.get("faixas") or self.ocupado():
+            return
+        pasta = str(Path(alb["faixas"][0]["arq"]).parent)
+
+        def vai(sim):
+            if sim:
+                self.inicia(f"cortando o silêncio de {alb['album']}", ["recorta-lado", pasta])
+        self.push_screen(Confirma("cada lado é medido, e sai o silêncio antes de a agulha arranhar o disco e "
+                                  "depois da última música. as marcas das músicas acompanham. os arquivos "
+                                  "antigos vão para a lixeira.", "cortar"), vai)
 
     def remove_album(self, alb):
         if not alb or alb.get("chave") == "cd" or not alb.get("pasta"):
@@ -4113,7 +4781,9 @@ class Discos(App):
             return
         args = ["rip-cd", "--faixas", ",".join(map(str, faixas))]
         k = self.w("#c_edicao", Select).value
-        if isinstance(k, int) and self.edicoes[k]["id"]:
+        if isinstance(k, int) and self.edicoes[k].get("foto"):  # fora do disc ID: o disco não a acha sozinho
+            args += ["--edicao-json", json.dumps(self.edicoes[k], ensure_ascii=False)]
+        elif isinstance(k, int) and self.edicoes[k]["id"]:
             args += ["--edicao", str(k + 1)]
         for campo in ("artista", "album"):
             v = self.w(f"#c_{campo}").value.strip()
@@ -4280,9 +4950,11 @@ class Discos(App):
             self.w("#p_total", ProgressBar).update(progress=100)
         self.notify(escape(texto), severity={"fim": "information", "cancelado": "warning"}.get(d["ev"], "error"),
                     timeout=10)
-        if d["ev"] != "cancelado":
+        if d["ev"] != "cancelado" and not self.is_headless:  # os testes não enchem a área de avisos
             disco.plat.notifica(self.nome_tarefa, texto)
-        if self.args_tarefa[:1] in (["rip-cd"], ["importa-musica"]):  # o álbum novo aparece em Álbuns
+        if self.args_tarefa[:1] == ["finaliza-vinil"] and d["ev"] == "fim":
+            self.fim_vinil(d.get("caminho"))
+        if self.args_tarefa[:1] in (["rip-cd"], ["importa-musica"], ["finaliza-vinil"], ["recorta-lado"]):  # o álbum novo aparece em Álbuns
             if self.args_tarefa[0] == "importa-musica" and d.get("caminho"):
                 self.importado = d["caminho"]
             self.le_biblioteca()
@@ -4300,6 +4972,444 @@ class Discos(App):
         self.w("#b_mkv").disabled = not (menor or self.w("#k_titulos").option_count)
         self.atualiza_origens()
         self.vigia()
+
+    # ---------- gravar vinil: um lado de cada vez, pela interface de áudio ----------
+
+    QUALIDADES = [("24-96", 24, 96000, "24 bits · 96 kHz"), ("24-48", 24, 48000, "24 bits · 48 kHz"),
+                  ("16-44", 16, 44100, "16 bits · 44,1 kHz (como o CD)")]
+
+    @work(thread=True, exclusive=True, group="entradas")
+    def le_entradas(self):
+        ev, _ = roda_json("entradas")
+        self.call_from_thread(self.mostra_entradas, ev.get("entradas") or [])
+
+    def mostra_entradas(self, lista):
+        self.vin["entradas"] = lista
+        sel = self.w("#v_entrada", Select)
+        antes = self.cfg.get("vinil_entrada")
+        sel.set_options([(e["nome"], e["id"]) for e in lista])
+        if lista:
+            sel.value = antes if any(e["id"] == antes for e in lista) else lista[0]["id"]
+
+    @on(Select.Changed, "#v_entrada")
+    def troca_entrada(self, e):
+        ent = self.entrada_vinil()
+        sel = self.w("#v_qualidade", Select)
+        if not ent:
+            sel.set_options([])
+            return
+        opcoes = [(nome, k) for k, bits, taxa, nome in self.QUALIDADES if bits in ent["bits"] and taxa in ent["taxas"]]
+        sel.set_options(opcoes)
+        antes = self.cfg.get("vinil_qualidade", "24-96")
+        if opcoes:
+            sel.value = antes if any(k == antes for _, k in opcoes) else opcoes[0][1]
+        self.cfg["vinil_entrada"] = ent["id"]
+        grava_config(self.cfg)
+        self.reinicia_medidor()
+
+    @on(Select.Changed, "#v_qualidade")
+    def troca_qualidade(self, e):
+        if isinstance(e.value, str):
+            self.cfg["vinil_qualidade"] = e.value
+            grava_config(self.cfg)
+            self.reinicia_medidor()
+
+    @on(Checkbox.Changed, "#v_subsonico")
+    def troca_subsonico(self, e):
+        self.reinicia_medidor()
+
+    def entrada_vinil(self):
+        v = self.w("#v_entrada", Select).value
+        return next((e for e in self.vin["entradas"] if e["id"] == v), None)
+
+    def args_captura(self, saida=None):
+        ent = self.entrada_vinil()
+        q = self.w("#v_qualidade", Select).value
+        _, bits, taxa, _ = next((x for x in self.QUALIDADES if x[0] == q), self.QUALIDADES[0])
+        args = ["grava-vinil", f"--entrada={ent['id']}", f"--taxa={taxa}", f"--bits={bits}"]
+        args += [] if self.w("#v_subsonico", Checkbox).value else ["--sem-subsonico"]
+        return args + ([f"--saida={saida}"] if saida else [])
+
+    def confere_medidor(self):
+        """O medidor de nível só fica ligado com a página do vinil à vista (e nunca durante a
+        gravação, que mede sozinha): nada fica aberto à toa."""
+        if not self.vin["entradas"] and self.w("#paginas").current == "vinil" and not self.vin.get("lendo"):
+            self.vin["lendo"] = True
+            self.le_entradas()
+        quer = (self.w("#paginas").current == "vinil" and not self.np_aberto and not self.gravando
+                and self.entrada_vinil() is not None and isinstance(self.w("#v_qualidade", Select).value, str))
+        cap = self.captura
+        ligado = cap is not None and cap.poll() is None
+        if quer and not ligado:
+            self.inicia_captura(self.args_captura())
+        elif not quer and ligado and not self.gravando:
+            self.para_captura(cap)
+
+    def reinicia_medidor(self):
+        self.vin_teste, self.vin_picos = None, []
+        cap = self.captura
+        if cap and cap.poll() is None and not self.gravando:
+            self.para_captura(cap)  # o confere_medidor liga de novo com as opções novas
+
+    def inicia_captura(self, args, gravacao=False):
+        self.captura = subprocess.Popen([*CMD_DISCO, *args], env=AMBIENTE, stdin=subprocess.PIPE,
+                                        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        if gravacao:
+            self.proc_grav = self.captura
+        self.le_captura(self.captura)
+
+    def para_captura(self, proc):
+        try:
+            proc.stdin.write("para\n")
+            proc.stdin.flush()
+        except (OSError, ValueError):
+            pass
+
+    @work(thread=True, group="captura")
+    def le_captura(self, proc):
+        for linha in proc.stdout:
+            try:
+                d = json.loads(linha)
+            except ValueError:
+                continue
+            self.call_from_thread(self.evento_captura, proc, d)
+        proc.wait()
+        self.call_from_thread(self.captura_parou, proc)
+
+    def evento_captura(self, proc, d):
+        if d.get("ev") == "nivel":
+            self.vin_nivel = d
+            if self.gravando:
+                self.vin_maximo = max(self.vin_maximo if self.vin_maximo is not None else -99, *d["pico"])
+            elif max(d["pico"]) > -45:  # só conta com o disco tocando (não o chiado da entrada)
+                # o terceiro pico mais alto: o estalo de um disco gasto é um instante só, a música repete
+                self.vin_picos = sorted(self.vin_picos + [max(d["pico"])])[-3:]
+                self.vin_teste = self.vin_picos[0]
+            if self.w("#paginas").current == "vinil":
+                self.mostra_medidor()
+        elif d.get("ev") == "gravado" and proc is self.proc_grav:
+            lado = self.gravando
+            arq = Path(d["arq"])
+            if arq.name.endswith(".novo.flac"):  # a regravação terminou: substitui a anterior
+                final = arq.with_name(f"lado-{lado}.flac")
+                if final.exists() and disco.plat.lixeira(final):
+                    final.rename(final.with_name(f"lado-{lado}.antigo-{time.strftime('%H%M%S')}.flac"))
+                final.with_name(final.name + ".niveis.json").unlink(missing_ok=True)
+                arq.rename(final)
+                arq.with_name(arq.name + ".niveis.json").rename(final.with_name(final.name + ".niveis.json"))
+                arq = final
+            self.vin["gravados"][lado] = {"arq": str(arq), "seg": d["seg"], "clipes": d.get("clipes", 0)}
+            aviso = f"lado {lado} gravado: {tempo(d['seg'])}."
+            if d.get("clipes"):
+                aviso += f" clipou em {d['clipes']} momento{'s' * (d['clipes'] != 1)}: baixe o ganho e grave de novo."
+            self.notify(escape(aviso), severity="warning" if d.get("clipes") else "information", timeout=10)
+            self.gravando = None
+            self.proximo_lado()
+        elif d.get("ev") == "erro":
+            self.notify(f"erro: {escape(minuscula(d.get('texto', '')))}", severity="error", timeout=10)
+
+    def captura_parou(self, proc):
+        if proc is self.captura:
+            self.captura = None
+        if proc is self.proc_grav:
+            self.proc_grav = None
+            if self.gravando:  # morreu gravando, sem o "gravado"
+                self.notify(f"a gravação do lado {self.gravando} parou.", severity="error")
+                self.gravando = None
+        self.vin_nivel = None
+        self.atualiza_vinil()
+
+    def mostra_medidor(self):
+        med = self.w("#v_medidor")
+        d = self.vin_nivel
+        larg = max(10, med.size.width - 26)  # o número e o aviso de clipe cabem na linha
+        if not d:
+            med.update("[dim]medidor desligado[/]")
+            return
+        amarelo = self.get_css_variables().get("warning", "yellow")
+        agora = time.monotonic()
+        linhas = []
+        for k, (nome, pico, rms) in enumerate(zip("LR", d["pico"], d["rms"])):
+            if pico > -0.1:  # o aviso fica uns segundos: um clipe dura um instante
+                self.vin_clipe[k] = agora + 3
+            # a escala abre mais espaço perto do topo, como num medidor de verdade: -60 dB no começo,
+            # -20 em 44%, -6 em 81%, -3 em 90%
+            pos = lambda db: int(larg * min(max((db + 60) / 60, 0), 1) ** 2)
+            cheio, media = pos(pico), pos(rms)
+            clipou = self.vin_clipe[k] > agora
+            zona = pos(-3)  # de -3 dB para cima: a faixa amarela, onde já é alto demais
+            celula = lambda i: "█" if i < media else "▒" if i < cheio else "·"
+
+            def trecho(a, b):
+                txt = "".join(celula(i) for i in range(a, b))
+                cheias = len(txt.rstrip("·"))
+                return txt[:cheias], txt[cheias:]
+            cor, vazio = trecho(0, zona)
+            cor2, vazio2 = trecho(zona, larg)
+            barra = cor + (f"[dim]{vazio}[/]" if vazio else "")
+            barra += (f"[{amarelo}]{cor2}[/]" if cor2 else "") + (f"[dim {amarelo}]{vazio2}[/]" if vazio2 else "")
+            alerta = f" [b {amarelo}]▲ clipe[/]" if clipou else ""
+            linhas.append(f"{nome} {barra} {pico:6.1f} dB{alerta}")
+        if self.gravando:
+            dica = f"[b]● gravando lado {escape(self.gravando)}[/b]  {tempo(d['seg'])}" \
+                   f"   pico máximo {self.vin_maximo:.1f} dB"
+            n = d.get("clipes", 0)
+            dica += (f" · [b {amarelo}]▲ clipou {n} {'vez' if n == 1 else 'vezes'}: baixe o ganho e grave "
+                     f"o lado de novo[/]") if n else " · sem clipe"
+        else:
+            dica = self.veredito_nivel()
+        med.update("\n".join(linhas + [dica]))
+
+    def veredito_nivel(self):
+        """O teste do ganho: com o disco tocando sem gravar, o pico mais alto até agora diz se
+        o ganho da interface está bom (perto de -6 dB) antes de gravar."""
+        t = self.vin_teste
+        if t is None:
+            return "[dim]antes de gravar, toque a parte mais forte do disco e acerte o ganho na interface[/]"
+        if t > -1:
+            amarelo = self.get_css_variables().get("warning", "yellow")
+            nota = f"[b {amarelo}]▲ alto demais: baixe o ganho e toque de novo[/]"
+        elif t > -3:
+            nota = "no limite: baixe um pouco o ganho"
+        elif t >= -10:
+            nota = "[b]bom[/b]: pode gravar"
+        else:
+            nota = "baixo: pode subir o ganho"
+        return f"[dim]teste sem gravar[/]  pico máximo {t:.1f} dB · {nota}"
+
+    @on(Button.Pressed, "#v_zera")
+    def zera_teste(self):
+        self.vin_teste, self.vin_picos = None, []
+        if self.vin_nivel:
+            self.mostra_medidor()
+
+    def letras_vinil(self):
+        return [chr(ord("A") + k) for k in range(self.w("#v_nlados", Select).value or 2)]
+
+    @on(Select.Changed, "#v_nlados")
+    def troca_nlados(self, e):
+        self.proximo_lado()
+
+    @on(Select.Changed, "#v_lado")
+    def troca_lado(self, e):
+        self.atualiza_vinil()
+
+    def proximo_lado(self):
+        """O próximo lado a gravar: o primeiro que ainda falta (ou o último, se já foram todos)."""
+        letras = self.letras_vinil()
+        sel = self.w("#v_lado", Select)
+        sel.set_options([(f"lado {x}" + ("  ✓" if x in self.vin["gravados"] else ""), x) for x in letras])
+        sel.value = next((x for x in letras if x not in self.vin["gravados"]), letras[-1])
+        self.atualiza_vinil()
+
+    def atualiza_vinil(self):
+        letras, grav = self.letras_vinil(), self.vin["gravados"]
+        partes = []
+        for x in letras:
+            if x == self.gravando:
+                partes.append(f"[b]{x} ●[/b]")
+            elif x in grav:
+                partes.append(f"[b]{x}[/b] {tempo(grav[x]['seg'])}" + (" [b]![/b]" if grav[x]["clipes"] else ""))
+            else:
+                partes.append(f"[dim]{x} —[/]")
+        self.w("#v_lados").update("lados:  " + "   ".join(partes))
+        lado = self.w("#v_lado", Select).value
+        gravar = self.w("#v_gravar", Button)
+        gravar.label = f"● gravar lado {lado}" + (" de novo" if lado in grav else "") if isinstance(lado, str) else "● gravar"
+        gravar.disabled = bool(self.gravando) or self.entrada_vinil() is None or not isinstance(lado, str)
+        self.w("#v_parar").disabled = not self.gravando
+        self.w("#v_concluir").disabled = bool(self.gravando) or not grav or bool(self.proc)
+        self.w("#v_descartar").disabled = bool(self.gravando) or not grav
+        for w in ("#v_entrada", "#v_qualidade", "#v_subsonico", "#v_nlados", "#v_lado"):
+            self.w(w).disabled = bool(self.gravando)
+        self.w("#v_foto").display = bool(self.leitor)
+        self.w("#v_zera").disabled = bool(self.gravando)
+        self.w("#v_foto").disabled = self.lendo_foto
+        self.mostra_faixas_vinil()
+
+    @on(Button.Pressed, "#v_gravar")
+    def pede_gravar(self):
+        self.grava_lado()  # o teste de nível é só uma dica no medidor: nunca impede de gravar
+
+    def grava_lado(self):
+        lado = self.w("#v_lado", Select).value
+        if self.gravando or not isinstance(lado, str) or self.entrada_vinil() is None:
+            return
+        if not self.vin["sessao"]:
+            self.vin["sessao"] = str(disco.DADOS / "vinil" / time.strftime("%Y%m%d-%H%M%S"))
+            Path(self.vin["sessao"]).mkdir(parents=True, exist_ok=True)
+        self.gravando, self.vin_maximo = lado, None
+        self.atualiza_vinil()
+        # regravando: a versão anterior fica até a nova terminar (e então vai para a lixeira)
+        nome = f"lado-{lado}.novo.flac" if lado in self.vin["gravados"] else f"lado-{lado}.flac"
+        self.comeca_gravacao(self.args_captura(str(Path(self.vin["sessao"]) / nome)))
+
+    @work(thread=True, exclusive=True, group="gravacao")
+    def comeca_gravacao(self, args):
+        cap = self.captura
+        if cap and cap.poll() is None:  # o medidor solta a entrada antes de a gravação abrir
+            self.para_captura(cap)
+            try:
+                cap.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                cap.kill()
+        self.call_from_thread(self.inicia_captura, args, True)
+
+    @on(Button.Pressed, "#v_parar")
+    def para_lado(self):
+        if self.gravando and self.captura:
+            self.w("#v_parar").disabled = True
+            self.para_captura(self.captura)
+
+    @on(Button.Pressed, "#v_descartar")
+    def descarta_vinil(self):
+        """Joga fora a gravação inteira (todos os lados), pela lixeira: dá para desfazer."""
+        def resp(sim):
+            if not sim:
+                return
+            if self.vin["sessao"] and Path(self.vin["sessao"]).exists():
+                erro = disco.plat.lixeira(self.vin["sessao"])
+                if erro:
+                    self.notify(f"erro: {escape(minuscula(erro))}. nada foi apagado.", severity="error")
+                    return
+            self.vin.update(sessao=None, gravados={})
+            self.proximo_lado()
+            self.notify("a gravação foi para a lixeira.")
+        lados = [x for x in self.letras_vinil() if x in self.vin["gravados"]]
+        nomes = " e ".join(", ".join(lados).rsplit(", ", 1))
+        self.push_screen(Confirma(f"jogar fora a gravação inteira ({'os lados' if len(lados) > 1 else 'o lado'} "
+                                  f"{nomes})? vai para a lixeira. para gravar só um lado de novo, escolha o lado "
+                                  "e toque em gravar.", "descartar tudo"), resp)
+
+    # --- a ficha: pela foto (capa, contracapa ou selo) ou à mão ---
+
+    @on(Button.Pressed, "#v_foto")
+    def foto_vinil(self):
+        self.fotos_do_disco("fotos do vinil", "capa, contracapa ou o selo do disco", self.busca_foto_vinil)
+
+    def busca_foto_vinil(self, fotos):
+        if not fotos or self.lendo_foto:
+            return
+        self.lendo_foto = True
+        self.atualiza_vinil()
+        self.notify("lendo a foto e procurando no MusicBrainz…")
+        self.le_foto_vinil(fotos[:disco.MAX_FOTOS])
+
+    @work(thread=True, group="foto")
+    def le_foto_vinil(self, fotos):
+        with self.trava_mb:
+            ev, erro = roda_json("foto", "--vinil", *fotos)
+        self.call_from_thread(self.foto_vinil_chegou, ev, erro)
+
+    def foto_vinil_chegou(self, ev, erro):
+        self.lendo_foto = False
+        self.atualiza_vinil()
+        if not ev:
+            self.notify(f"erro: {escape(erro)}", severity="error", timeout=10)
+            return
+        self.vin["edicoes"] = ev["edicoes"]
+        sel = self.w("#v_edicao", Select)
+        sel.set_options([(" ".join(f"{x['artista']} - {x['album']} {x['data']} {x.get('pais', '')}".split())
+                          + (" · lido da foto" if x["foto"] == "lida" else ""), k)
+                         for k, x in enumerate(self.vin["edicoes"])])
+        self.w("#v_linha_edicao").display = True
+        sel.value = 0
+        achadas = sum(1 for x in self.vin["edicoes"] if x["id"])
+        self.notify(f"{achadas} ediç{'ões' if achadas != 1 else 'ão'} em vinil no MusicBrainz." if achadas else
+                    "o MusicBrainz não tem este disco: a ficha ficou com o que a foto mostra.", timeout=8)
+
+    @on(Select.Changed, "#v_edicao")
+    def troca_edicao_vinil(self, e):
+        if not isinstance(e.value, int) or e.value >= len(self.vin["edicoes"]):
+            return
+        x = self.vin["edicoes"][e.value]
+        self.w("#v_artista").value, self.w("#v_album").value = x["artista"], x["album"]
+        self.w("#v_ano").value = x["data"][:4]
+        n = len(x["lados"]) if x.get("lados") else 2 * len(x.get("discos") or [None])
+        n = min(max(n + n % 2, 2), 8)  # lados em pares: um disco tem dois
+        if n != self.w("#v_nlados", Select).value:
+            self.w("#v_nlados", Select).value = n
+        self.atualiza_vinil()
+
+    def edicao_vinil(self):
+        k = self.w("#v_edicao", Select).value
+        return self.vin["edicoes"][k] if isinstance(k, int) and k < len(self.vin["edicoes"]) else None
+
+    def faixas_por_lado(self, ed):
+        """{letra: [{pos, titulo, artista, dur}]}. Sem as letras na ficha, cada disco se divide
+        entre os seus dois lados pela duração gravada do primeiro (ou ao meio, antes de gravar)."""
+        if not ed:
+            return {}
+        if ed.get("lados"):
+            return ed["lados"]
+        letras, saida = self.letras_vinil(), {}
+        for k, fx in enumerate(ed.get("discos") or []):
+            if 2 * k >= len(letras):
+                break
+            l1, l2 = letras[2 * k], letras[2 * k + 1] if 2 * k + 1 < len(letras) else None
+            corte = (len(fx) + 1) // 2
+            gravado = self.vin["gravados"].get(l1, {}).get("seg")
+            if gravado and all(f.get("dur") for f in fx):
+                soma, melhor = 0, None
+                for i in range(1, len(fx)):
+                    soma += fx[i - 1]["dur"]
+                    erro = abs(soma - gravado)
+                    if melhor is None or erro < melhor[0]:
+                        melhor = (erro, i)
+                corte = melhor[1] if melhor else corte
+            for letra, parte in ((l1, fx[:corte]), (l2, fx[corte:])):
+                if letra:
+                    saida[letra] = [{**f, "pos": f.get("pos") or f"{letra}{j + 1}"} for j, f in enumerate(parte)]
+        return saida
+
+    def mostra_faixas_vinil(self):
+        lados = self.faixas_por_lado(self.edicao_vinil())
+        if not lados:
+            self.w("#v_faixas").update("")
+            return
+        linhas = []
+        for letra, fx in lados.items():
+            linhas.append(f"[b]lado {escape(letra)}[/b]  " + "  ·  ".join(escape(f["titulo"]) for f in fx))
+        self.w("#v_faixas").update("\n".join(linhas))
+
+    @on(Button.Pressed, "#v_concluir")
+    def conclui_vinil(self):
+        grav = self.vin["gravados"]
+        if not grav or self.gravando or self.ocupado():
+            return
+        ed = self.edicao_vinil() or {}
+        lados = self.faixas_por_lado(ed)
+        letras = [x for x in self.letras_vinil() if x in grav]
+        ficha = {"artista": self.w("#v_artista").value.strip() or "Artista desconhecido",
+                 "album": self.w("#v_album").value.strip() or "Disco sem nome",
+                 "ano": self.w("#v_ano").value.strip(), "mbid": ed.get("id"), "selo": ed.get("selo", ""),
+                 "catalogo": ed.get("catalogo", ""), "cortar": True,
+                 "lados": [{"lado": x, "arq": grav[x]["arq"], "faixas": lados.get(x, [])} for x in letras]}
+        faltam = [x for x in self.letras_vinil() if x not in grav]
+        arq = Path(self.vin["sessao"]) / "ficha.json"
+        arq.write_text(json.dumps(ficha, ensure_ascii=False))
+
+        def vai(sim=True):
+            if sim:
+                self.inicia(f"montando {ficha['album']}", ["finaliza-vinil", str(arq)])
+                self.atualiza_vinil()
+        if faltam:
+            self.push_screen(Confirma(f"falta{'m' * (len(faltam) > 1)} o{'s' * (len(faltam) > 1)} lado{'s' * (len(faltam) > 1)} "
+                                      f"{', '.join(faltam)}. concluir assim mesmo?", "concluir"), vai)
+        else:
+            vai()
+
+    def fim_vinil(self, caminho):
+        """O álbum foi para o catálogo: a gravação bruta da sessão pode sair."""
+        if self.vin["sessao"]:
+            shutil.rmtree(self.vin["sessao"], ignore_errors=True)
+        self.vin.update(sessao=None, gravados={}, edicoes=[])
+        self.w("#v_edicao", Select).set_options([])
+        self.w("#v_linha_edicao").display = False
+        for c in ("#v_artista", "#v_album", "#v_ano"):
+            self.w(c).value = ""
+        self.importado = caminho
+        self.proximo_lado()
 
     # ---------- programas ----------
 
