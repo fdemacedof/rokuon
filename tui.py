@@ -653,6 +653,88 @@ def sem_acento(texto):
 
 
 ORDENS = [("artista", "artista"), ("titulo", "título"), ("ano", "ano")]
+ORDENS_VIDEOS = [("titulo", "título"), ("ano", "ano"), ("tamanho", "tamanho")]
+
+# a busca aceita termos como ano:1970-1979 selo:imaginario -"ao vivo"; cada campo vale em qualquer idioma
+# TODO: gênero. Os discos ainda não leem a tag GENRE; ela entraria aqui como mais um campo.
+CAMPOS_BUSCA = {
+    "album": "album", "álbum": "album", "アルバム": "album",
+    "titulo": "album", "título": "album", "title": "album", "タイトル": "album",
+    "artista": "artista", "artist": "artista", "アーティスト": "artista",
+    "faixa": "faixa", "track": "faixa", "song": "faixa", "曲": "faixa",
+    "ano": "ano", "year": "ano", "年": "ano",
+    "selo": "selo", "label": "selo", "レーベル": "selo",
+    "cat": "catalogo", "catalogo": "catalogo", "catálogo": "catalogo", "catalog": "catalogo",
+    "comp": "comp", "compositor": "comp", "composer": "comp", "作曲": "comp",
+    "cred": "cred", "credito": "cred", "crédito": "cred", "credit": "cred", "クレジット": "cred",
+    "arquivo": "arquivo", "file": "arquivo", "ファイル": "arquivo",
+    "tipo": "tipo", "type": "tipo", "formato": "tipo", "format": "tipo", "形式": "tipo",
+    "tem": "tem", "has": "tem", "あり": "tem",
+    "sem": "sem", "no": "sem", "without": "sem", "なし": "sem",
+    "tam": "tam", "size": "tam", "サイズ": "tam",
+}
+VALORES_BUSCA = {  # o que tipo:, tem: e sem: aceitam
+    "vinyl": "vinil", "lp": "vinil", "レコード": "vinil",
+    "cover": "capa", "ジャケット": "capa", "poster": "capa", "pôster": "capa", "ポスター": "capa",
+    "主": "gravado", "dono": "gravado", "ripped": "gravado", "owned": "gravado",
+    "data": "dados", "データ": "dados",
+}
+UNIDADES_BUSCA = {"kb": 1e3, "mb": 1e6, "gb": 1e9}
+
+
+def analisa_busca(texto):
+    """O texto da busca em termos (campo, valor, nega). Palavra solta tem campo None; um "campo:"
+    desconhecido (um título com dois-pontos, por exemplo) vale como palavra solta."""
+    termos = []
+    for nega, campo, aspas, valor in re.findall(r'(-?)(?:([^\s:"]+):)?(?:"([^"]*)"|(\S+))', texto):
+        conhecido = CAMPOS_BUSCA.get(sem_acento(campo)) or CAMPOS_BUSCA.get(campo)
+        v = aspas or valor
+        if campo and not conhecido:
+            v, conhecido = f"{campo}:{v}", None
+        if v and v != "-":
+            termos.append((conhecido, sem_acento(v), bool(nega)))
+    return termos
+
+
+def _ano_confere(ano, v):
+    """ano:1979, ano:197 (a década) ou ano:1970-1979."""
+    m = re.fullmatch(r"(\d{4})-(\d{4})", v)
+    if m:
+        return bool(ano) and m[1] <= ano <= m[2]
+    return bool(ano) and ano.startswith(v)
+
+
+def _tam_confere(bytes_, v):
+    """tam:>1gb, tam:<700mb."""
+    m = re.fullmatch(r"([<>])(\d+(?:[.,]\d+)?)(kb|mb|gb)?", v)
+    if not m or bytes_ is None:
+        return False
+    limite = float(m[2].replace(",", ".")) * UNIDADES_BUSCA.get(m[3] or "mb")
+    return bytes_ > limite if m[1] == ">" else bytes_ < limite
+
+
+def confere_busca(termos, campos, tipos=(), tem=(), ano="", tamanho=None):
+    """Se um disco passa em todos os termos. `campos`: {campo: texto sem acento}, com "tudo";
+    `tipos`: o que tipo: aceita; `tem`: o que tem: acha (sem: é o contrário)."""
+    for campo, v, nega in termos:
+        v2 = VALORES_BUSCA.get(v, v)
+        if campo is None:
+            achou = v in campos.get("tudo", "")
+        elif campo == "ano":
+            achou = _ano_confere(ano, v)
+        elif campo == "tipo":
+            achou = v2 in tipos
+        elif campo == "tem":
+            achou = v2 in tem
+        elif campo == "sem":
+            achou = v2 not in tem
+        elif campo == "tam":
+            achou = _tam_confere(tamanho, v)
+        else:
+            achou = v in campos.get(campo, "")
+        if achou == nega:
+            return False
+    return True
 
 
 # ---------- widgets ----------
@@ -1297,6 +1379,8 @@ class Colecao(VerticalScroll):
         Binding("enter", "escolhe", tr("abrir"), key_display="enter"),
         Binding("delete", "remove", tr("remover")),
         Binding("slash", "app.procura", tr("buscar"), key_display="/"),
+        Binding("f", "app.filtra", tr("filtrar")),
+        Binding("o", "app.ordena", tr("ordenar")),
         Binding("left", "app.navega('left')", show=False), Binding("right", "app.navega('right')", show=False),
     ]
 
@@ -2014,6 +2098,7 @@ class Discos(App):
         Binding("minus", "volume(-5)", tr("volume"), show=False),
         Binding("equals_sign", "volume(5)", tr("volume"), show=False),
         Binding("o", "ordena", tr("ordenar"), show=False),
+        Binding("f", "filtra", tr("filtrar"), show=False),
         Binding("f2", "painel('menu')", tr("menu lateral"), show=False),
         Binding("f3", "painel('lista')", tr("lista de álbuns"), show=False),
         Binding("f4", "painel('capa')", tr("capa"), show=False),
@@ -2120,7 +2205,7 @@ class Discos(App):
     .lado { width: 30; height: 1fr; padding-right: 1; }
     .lado > .lista { height: 1fr; }
     .busca, .busca_n { display: none; }
-    .busca_n { height: 1; text-wrap: nowrap; text-overflow: ellipsis; }
+    .busca_n { height: auto; }
     Colecao { height: 1fr; background: $background; scrollbar-size-vertical: 1; padding-right: 1; }
     Colecao:focus { background-tint: transparent; }
     .cartao { height: auto; border: heavy $borda-suave; padding: 0 1; margin-bottom: 1; }
@@ -2262,6 +2347,9 @@ class Discos(App):
         self.biblioteca, self.indice, self.album_cd = [], {}, None
         self.vis_albuns, self.vis_videos = [], []  # o que está nas listas, depois da busca e da ordem
         self.ordem = self.cfg.get("ordem") if self.cfg.get("ordem") in dict(ORDENS) else "artista"
+        o = self.cfg.get("ordem_videos")
+        self.ordem_videos = o if o in dict(ORDENS_VIDEOS) else "titulo"
+        self.filtros, self._campos_busca = {"albuns": 0, "videos": 0}, {}
         self._busca_timer = None
         self.biblioteca_lida = False
         self.motor, self.fila, self.n_toca = None, None, 0
@@ -3660,9 +3748,15 @@ class Discos(App):
 
     def mostra_videos(self, atual=None):
         """Os cartões dos vídeos, depois da busca."""
-        termos = sem_acento(self.w("#busca_videos", Input).value).split()
-        self.vis_videos = [v for v in self.videoteca
-                           if all(t in sem_acento(f"{v['album']} {v['ano']} {v['tipo']} {v['nome']}") for t in termos)]
+        termos = self.termos_busca("videos")
+        videos = list(self.videoteca)  # já vêm pelo nome do arquivo
+        if self.ordem_videos == "titulo":
+            videos.sort(key=lambda v: sem_acento(v["album"]))
+        elif self.ordem_videos == "ano":
+            videos.sort(key=lambda v: (v["ano"] or "0000", sem_acento(v["album"])), reverse=True)
+        else:
+            videos.sort(key=lambda v: v["bytes"], reverse=True)
+        self.vis_videos = [v for v in videos if self.video_passa(v, termos)]
         textos = [((GRAVADO if v["gravado"] else "") + escape(v["album"]), v["ano"],
                    f"{v['tipo']} · {gb(v['bytes'])}") for v in self.vis_videos]
         arqs = [v["arq"] for v in self.vis_videos]
@@ -3732,31 +3826,79 @@ class Discos(App):
 
     # ---------- busca e ordem do catálogo ----------
 
+    def termos_busca(self, qual):
+        """O que está no campo de busca mais o filtro rápido."""
+        termos = analisa_busca(self.w(f"#busca_{qual}", Input).value)
+        filtro = self.lista_filtros(qual)[self.filtros[qual]][1]
+        return termos + analisa_busca(filtro) if filtro else termos
+
+    @staticmethod
+    def lista_filtros(qual):
+        """Os filtros rápidos (f): (rótulo, termo da busca)."""
+        if qual == "videos":
+            return [(tr("todos"), ""), ("ISO", "tipo:iso"), ("MKV", "tipo:mkv"), ("主", "tem:gravado"),
+                    (tr("sem pôster"), "sem:capa")]
+        return [(tr("todos"), ""), ("CD", "tipo:cd"), (tr("vinil"), "tipo:vinil"), ("主", "tem:gravado"),
+                (tr("sem capa"), "sem:capa"), (tr("sem dados"), "sem:dados")]
+
+    def campos_album(self, a):
+        """O que a busca lê de um álbum (guardado até a biblioteca ou a ficha mudarem)."""
+        c = self._campos_busca.get(a["chave"])
+        if c:
+            return c
+        creditos = [par for f in a["faixas"] for par in f.get("cred") or []]
+        u = self.ficha_usuario(a)  # o que você escreveu na ficha do disco
+        creditos += [tuple(x) for x in u.get("geral", [])] + [tuple(x) for pares in u.get("faixas", {}).values() for x in pares]
+        junta = lambda partes: sem_acento(" ".join(filter(None, partes)))
+        papel = lambda p: any(x in sem_acento(p) for x in ("compos", "autor", "letra"))
+        c = {"album": junta([a["album"], dado(a["album"])]),
+             "artista": junta([a["artista"], dado(a["artista"])] + [f.get("artista", "") for f in a["faixas"]]),
+             "faixa": junta([x for f in a["faixas"] for x in (f["titulo"], dado(f["titulo"]))]
+                            + [m["titulo"] for f in a["faixas"] for m in f.get("marcas") or []]),
+             "selo": junta([a.get("selo", "")]), "catalogo": junta([a.get("catalogo", "")]),
+             "comp": junta([n for p, n in creditos if papel(p)]),
+             "cred": junta([x for par in creditos for x in (par[0], dado(par[0]), par[1])])}
+        c["tudo"] = " ".join([*c.values(), a["ano"] or ""])
+        self._campos_busca[a["chave"]] = c
+        return c
+
+    def album_passa(self, a, termos):
+        tem = {x for x, sim in (("capa", a.get("capa")), ("gravado", a.get("gravado")),
+                                ("dados", not sem_dados(a))) if sim}
+        return confere_busca(termos, self.campos_album(a), tipos={"vinil" if a.get("vinil") else "cd"}, tem=tem,
+                             ano=a["ano"] or "")
+
+    def video_passa(self, v, termos):
+        campos = {"album": sem_acento(v["album"]), "arquivo": sem_acento(v["nome"])}
+        campos["tudo"] = " ".join([*campos.values(), v["ano"], sem_acento(v["tipo"])])
+        tem = {x for x, sim in (("capa", v.get("capa")), ("gravado", v.get("gravado"))) if sim}
+        return confere_busca(termos, campos, tipos={sem_acento(v["tipo"])}, tem=tem, ano=v["ano"], tamanho=v["bytes"])
+
     def albuns_visiveis(self):
-        """Os álbuns na ordem escolhida, só os que têm todas as palavras da busca (em qualquer
-        lugar: álbum, artista, ano ou faixa; sem contar acentos nem maiúsculas)."""
+        """Os álbuns na ordem escolhida, só os que passam na busca e no filtro rápido."""
         albs = list(self.biblioteca)  # o disco já entrega por artista, ano e álbum
         if self.ordem == "titulo":
             albs.sort(key=lambda a: sem_acento(dado(a["album"])))
         elif self.ordem == "ano":
             albs.sort(key=lambda a: (a["ano"] or "0000", sem_acento(a["album"])), reverse=True)
-        termos = sem_acento(self.w("#busca_albuns", Input).value).split()
-        if not termos:
-            return albs
-        saida = []
-        for a in albs:
-            texto = sem_acento(" ".join([a["album"], a["artista"], dado(a["artista"]), a["ano"] or ""]
-                                        + [x for f in a["faixas"] for x in (f["titulo"], f.get("artista", ""))]
-                                        + [m["titulo"] for f in a["faixas"] for m in f.get("marcas") or []]))
-            if all(t in texto for t in termos):
-                saida.append(a)
-        return saida
+        termos = self.termos_busca("albuns")
+        return [a for a in albs if self.album_passa(a, termos)] if termos else albs
+
 
     def conta_busca(self, qual, achados, total):
+        """A linha embaixo do campo: o filtro e a contagem; com o campo aberto e vazio, a dica."""
         campo = self.w(f"#busca_{qual}", Input)
         n = self.w(f"#busca_{qual}_n")
-        n.display = campo.display and bool(campo.value.strip())
-        n.update(tr("{a} de {b}", a=achados, b=total) if achados else tr("nada encontrado"))
+        k = self.filtros[qual]
+        buscando = campo.display and bool(campo.value.strip())
+        if k or buscando:
+            conta = tr("{a} de {b}", a=achados, b=total) if achados else tr("nada encontrado")
+            n.update(f"[b]{escape(self.lista_filtros(qual)[k][0])}[/b] · {conta}" if k else conta)
+        elif campo.display:
+            n.update(tr("ex.: ano:197 selo:nome tipo:vinil -palavra") if qual == "albuns"
+                     else tr("ex.: ano:199 tipo:iso tam:>1gb -palavra"))
+        n.display = bool(k or campo.display)
+
 
     def action_procura(self):
         """/ abre a busca na página do catálogo (de qualquer outro lugar, a de álbuns)."""
@@ -3807,15 +3949,49 @@ class Discos(App):
         self.aplica_busca(qual)
 
     def action_ordena(self):
-        """o troca a ordem dos álbuns: por artista, por título ou por ano (os mais novos primeiro)."""
-        if isinstance(self.screen, ModalScreen) or self.w("#paginas").current != "albuns" or self.np_aberto:
+        """o troca a ordem da lista: álbuns por artista, título ou ano; vídeos por título, ano ou
+        tamanho (no ano e no tamanho, os maiores primeiro)."""
+        pagina = self.w("#paginas").current
+        if isinstance(self.screen, ModalScreen) or pagina not in ("albuns", "assistir") or self.np_aberto:
             return
-        ids = [i for i, _ in ORDENS]
-        self.ordem = ids[(ids.index(self.ordem) + 1) % len(ids)]
-        self.cfg["ordem"] = self.ordem
+        if pagina == "albuns":
+            ids = [i for i, _ in ORDENS]
+            self.ordem = ids[(ids.index(self.ordem) + 1) % len(ids)]
+            self.cfg["ordem"] = self.ordem
+            self.atualiza_lista_albuns()
+            nome = dict(ORDENS)[self.ordem]
+        else:
+            ids = [i for i, _ in ORDENS_VIDEOS]
+            self.ordem_videos = ids[(ids.index(self.ordem_videos) + 1) % len(ids)]
+            self.cfg["ordem_videos"] = self.ordem_videos
+            self.mostra_videos(self.w("#painel_video", PainelVideo).video)
+            nome = dict(ORDENS_VIDEOS)[self.ordem_videos]
         grava_config(self.cfg)
-        self.atualiza_lista_albuns()
-        self.notify(tr("ordem: {x}", x=tr(dict(ORDENS)[self.ordem])), timeout=2)
+        self.notify(tr("ordem: {x}", x=tr(nome)), timeout=2)
+
+    def action_filtra(self):
+        """f troca o filtro rápido da lista à vista. Não fica guardado: um filtro esquecido
+        pareceria um disco sumido na próxima vez."""
+        pagina = self.w("#paginas").current
+        if isinstance(self.screen, ModalScreen) or pagina not in ("albuns", "assistir") or self.np_aberto:
+            return
+        qual = "videos" if pagina == "assistir" else "albuns"
+        self.filtros[qual] = (self.filtros[qual] + 1) % len(self.lista_filtros(qual))
+        self.aplica_busca(qual)
+
+    def pula_para_faixa(self, alb):
+        """Entrando num álbum achado pela busca, o cursor vai para a faixa que combinou. No vinil,
+        não: o álbum é achado, e o cursor fica no primeiro lado."""
+        if alb.get("vinil"):
+            return
+        termos = [v for campo, v, nega in self.termos_busca("albuns") if campo in (None, "faixa") and not nega]
+        if not termos:
+            return
+        for k, f in enumerate(alb["faixas"]):
+            if any(t in sem_acento(n) for t in termos for n in (f["titulo"], dado(f["titulo"]))):
+                self.w("#painel_bib .faixas", OptionList).highlighted = k
+                return
+
 
     # ---------- biblioteca ----------
 
@@ -3834,6 +4010,7 @@ class Discos(App):
                 f.update(uri=Path(f["arq"]).as_uri(), album=a["album"], ano=a["ano"],
                          artista=f["artista"] or a["artista"])
         self.biblioteca, self.biblioteca_lida = albs, True
+        self._campos_busca = {}
         self.indice = {f["arq"]: (a, f) for a in albs for f in a["faixas"]}
         self.atualiza_lista_albuns()
         self.capa_do_cd()
@@ -3926,6 +4103,7 @@ class Discos(App):
         if 0 <= e.k < len(self.vis_albuns):
             if self.vis_albuns[e.k] is not self.w("#painel_bib", PainelAlbum).album:
                 self.mostra_album(self.w("#painel_bib", PainelAlbum), self.vis_albuns[e.k])
+            self.pula_para_faixa(self.vis_albuns[e.k])
             self.w("#painel_bib .faixas").focus()
 
     def volta_lista(self, lista):
@@ -4338,6 +4516,7 @@ class Discos(App):
         self.salva_usuario(alb, u)
 
     def salva_usuario(self, alb, u):
+        self._campos_busca.pop(alb.get("chave"), None)  # a busca também lê a ficha
         arq = self.arquivo_usuario(alb)
         try:
             arq.parent.mkdir(parents=True, exist_ok=True)
