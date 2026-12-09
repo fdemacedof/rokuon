@@ -25,7 +25,7 @@ from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.color import Color
 from textual.css.query import NoMatches
-from textual.containers import Container, Horizontal, Vertical, VerticalScroll
+from textual.containers import Center, Container, Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen, Screen
 from textual.theme import Theme
 from textual.message import Message
@@ -1000,18 +1000,66 @@ class PaginaTocando(Vertical):
                 yield OptionList(id="np_fila", classes="lista")
 
 
-class Abertura(Screen):
-    """A arte do ROKUON ao abrir, nas cores do tema. Some sozinha, ou com qualquer tecla ou clique."""
+class LogoAbertura(Capa, can_focus=False):
+    """O logo na abertura: mostra como uma capa, mas o clique só fecha a abertura."""
 
-    def __init__(self, arte):
+    def on_click(self, e):
+        e.prevent_default()
+
+
+class Abertura(Screen):
+    """O logo do ROKUON ao abrir, com o nome, a versão e a autoria. Some sozinha, ou com qualquer
+    tecla ou clique. Na janela, o logo é a imagem de verdade; no terminal, em blocos."""
+
+    def __init__(self, cores):
         super().__init__()
-        self.arte, self.fechada = arte, False
+        self.cores, self.fechada = cores, False
 
     def compose(self) -> ComposeResult:
-        yield Static(self.arte, id="abertura_arte")
+        cores = self.cores
+        t = Text(no_wrap=True)
+        t.append("ROKUON\n", style=f"bold {cores['texto']}")
+        t.append(tr("versão {v}", v=VERSAO) + "  ·  ", style=cores["texto"])
+        t.append("by フェリペ・フェレイラ", style=f"bold {cores['texto']}")  # felipe ferreira
+        with Vertical(id="abertura_caixa"):
+            if LOGO:
+                with Center():
+                    yield LogoAbertura(id="abertura_logo", classes="capa")
+            yield Static(t, id="abertura_texto")
 
     def on_mount(self):
         self.set_timer(2.5, self.fecha)
+        self.call_after_refresh(self.ajusta)
+
+    def on_resize(self):
+        self.ajusta()
+
+    def ajusta(self):
+        """O logo é quadrado: em células, depende da proporção da letra (que a janela informa)."""
+        if not LOGO or not self.size.height:
+            return
+        app, W, H = self.app, self.size.width, self.size.height
+        razao = app.razao or razao_celula()
+        linhas = max(6, min(24, H - 6))
+        cols = round(linhas * razao)
+        if cols > W - 4:
+            cols = max(10, W - 4)
+            linhas = max(4, round(cols / razao))
+        capa = self.query_one(LogoAbertura)
+        capa.styles.width, capa.styles.height = cols, linhas
+        capa.alvo = {"capa": str(LOGO)}  # na janela, a sincroniza_capa põe a imagem por cima
+        if app.ponte:
+            capa.lisa()
+            return
+        chave = ("abertura", cols, linhas, self.cores["fundo"])
+        quadros = app.logo_quadros.get(chave)
+        if quadros:
+            capa.update(texto_celulas(quadros[0]))  # o primeiro quadro é o disco sem girar
+        elif quadros is None and ("pedindo", chave) not in app.logo_quadros:
+            app.n_capa += 1
+            app.logo_quadros[("pedindo", chave)] = True
+            app.logo_quadros[("pedido", app.n_capa)] = chave
+            app.motor_cmd(c="logo", id=app.n_capa, svg=str(LOGO), larg=cols, alt=linhas, fundo=chave[3], modo=MODO_CAPA)
 
     def on_key(self, e):
         e.stop()
@@ -1029,33 +1077,6 @@ class Abertura(Screen):
 def manual():
     """O texto do manual no idioma da interface."""
     return idiomas.MANUAL.get(idiomas.atual(), AJUDA)
-
-
-def arte_abertura(cores):
-    """O logo do manual (disco + ROKUON), com o disco na cor da borda, as letras na de destaque
-    e o kanji 録音 em vermelho, mais a versão e a autoria."""
-    linhas = manual().lstrip("\n").splitlines()[1:9]
-    t = Text(no_wrap=True)
-    for k, linha in enumerate(linhas):
-        if k:
-            t.append("\n")
-        corte, larg = 0, 0  # 22 colunas de disco (os kanji ocupam duas cada)
-        while corte < len(linha) and larg + cell_len(linha[corte]) <= 22:
-            larg += cell_len(linha[corte])
-            corte += 1
-        disco, letras = linha[:corte], linha[corte:]
-        if "録音" in disco:
-            a, b = disco.split("録音")
-            t.append(a, style=cores["borda"])
-            t.append("録音", style="bold #ba3c5b")
-            t.append(b, style=cores["borda"])
-        else:
-            t.append(disco, style=cores["borda"])
-        t.append(letras, style=f"bold {cores['texto']}" if k < 7 else cores["borda"])
-    t.append("\n\n")
-    t.append(tr("versão {v}", v=VERSAO).rjust(40) + "  ·  ", style=cores["texto"])
-    t.append("by フェリペ・フェレイラ", style=f"bold {cores['texto']}")  # felipe ferreira
-    return t
 
 
 class Ponte:
@@ -2014,7 +2035,8 @@ class Discos(App):
     #ficha { width: 90; max-width: 95%; height: auto; max-height: 90%; padding: 1 2; background: $surface; border: heavy $borda; }
     #ficha_texto { height: auto; max-height: 75vh; margin-bottom: 1; }
     Abertura { align: center middle; background: $background; }
-    #abertura_arte { width: auto; height: auto; }
+    #abertura_caixa { width: 100%; height: auto; }
+    #abertura_texto { width: 100%; height: auto; margin-top: 1; text-align: center; }
 
     #agora { padding: 1 2 0 2; }
     #np { height: 1fr; }
@@ -2360,7 +2382,7 @@ class Discos(App):
             self.vai_para("idioma")
             self.w("#idioma_lista").focus()
         elif not self.is_headless:  # nos testes automáticos (sem tela) não há abertura
-            self.push_screen(Abertura(arte_abertura(self.cfg["cores"])))
+            self.push_screen(Abertura(self.cfg["cores"]))
 
     def on_unmount(self):
         if self.motor and self.motor.poll() is None:
@@ -3899,6 +3921,8 @@ class Discos(App):
                     p.tam_capa = None
                 self.np_tam = self.logo_tam = self.vinil_tam = None
                 self.ajusta_layout()
+                if isinstance(self.screen, Abertura):
+                    self.screen.ajusta()
         if "arquivo" in d:
             resposta, varios = self.pedidos.pop(d["arquivo"].get("id"), (None, False))
             if resposta:
@@ -4201,6 +4225,8 @@ class Discos(App):
             chave = self.logo_quadros.pop(("pedido", d.get("id")), None)
             if chave:
                 self.logo_quadros[chave] = d.get("quadros") or []
+                if chave[0] == "abertura" and isinstance(self.screen, Abertura):
+                    self.screen.ajusta()
         elif ev == "capa":
             chave, capa, alvo = self.capa_pedida.pop(d.get("id"), (None, None, None))
             if chave:
