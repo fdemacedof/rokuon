@@ -14,11 +14,15 @@ Depends: python3, python3-gi, gir1.2-gstreamer-1.0, gstreamer1.0-plugins-base,
 Recommends: libnotify-bin, xdg-utils, qrencode, fonts-spleen, fonts-unifont, fonts-ocr-a,
  fonts-ibm-plex
 Suggests: handbrake-cli, gddrescue, flatpak, zenity
-Description: toca, extrai e copia CDs e DVDs
- ROKUON lê CDs e DVDs e faz quatro coisas:
-  - toca CDs e os álbuns extraídos, com capa, ano, ficha técnica do
-    MusicBrainz e playlists (só elas têm modo aleatório); DVDs abrem no VLC;
+Description: toca, grava e cataloga CDs, vinis e DVDs
+ ROKUON lê CDs, vinis e DVDs e faz cinco coisas:
+  - toca CDs e os álbuns do catálogo, com capa, ano, ficha técnica do
+    MusicBrainz e playlists (só elas têm modo aleatório); o vinil toca lado
+    a lado, com o disco girando; DVDs abrem no VLC;
   - extrai CDs para FLAC, com tags e capa do MusicBrainz;
+  - grava vinil em FLAC por uma interface de áudio USB, um arquivo por lado,
+    com as músicas marcadas e os dados do MusicBrainz, do Discogs e da
+    Wikipédia;
   - cria ISO de DVD ou de disco de dados;
   - converte DVD para MKV, sem perda ou em H.265.
  Abre numa janela própria (rokuon), com as capas em imagem; também roda

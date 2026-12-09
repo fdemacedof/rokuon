@@ -1,3 +1,25 @@
+rokuon (1.2) unstable; urgency=medium
+
+  * Vinil → FLAC, com uma interface de áudio USB: medidor de nível ao vivo
+    e teste de nível; a gravação começa quando a agulha toca o disco e para
+    no "parar" ou depois do tempo máximo de um lado de LP. Cada lado vira um
+    FLAC (Lado A, Lado B...), sem o silêncio das pontas, com as músicas
+    como marcas num CUESHEET embutido; "cortar silêncio" refaz o corte e
+    regravar um lado troca a versão anterior só no fim.
+  * Player de vinil: o lado inteiro, com as músicas numa lista ao lado e o
+    disco girando com a capa no selo; no fim do lado ele vira e espera o
+    play.
+  * Busca por foto (modelo de visão local, pelo Ollama) para CDs fora do
+    MusicBrainz e para vinis, com as fotos do computador ou do celular (QR);
+    também em CDs já gravados sem dados, e "dados à mão".
+  * Vinil: as edições do MusicBrainz são completadas pelo Discogs (chave em
+    ~/.config/rokuon/.env) e pela Wikipédia: ano, músicas de cada lado,
+    créditos na ficha técnica e capa.
+  * Tamanho da fonte da janela (Configurações e Ctrl+= / Ctrl+- / Ctrl+0)
+    e tela de tubo com gama.
+
+ -- felipe_ferreira <8518620+fdemacedof@users.noreply.github.com>  Wed, 09 Dec 2026 10:47:00 -0300
+
 rokuon (1.1) unstable; urgency=medium
 
   * Ficha técnica editável nos discos gravados com o ROKUON (主): créditos
