@@ -2093,11 +2093,10 @@ class Discos(App):
     #np_prog Bar { width: 1fr; }
     #np_teclas { height: 1; margin-top: 1; }
     #np_teclas Button { height: 1; min-width: 0; width: auto; border: none; padding: 0; margin-right: 2;
-                        background: $background; color: $text; text-style: bold; }
+                        background: $background; color: $foreground; text-style: bold; }
     #np_teclas Button:hover { background: $surface; }
-    #np_teclas Button:focus { text-style: bold reverse; }
-    #np_teclas Button.ativa, #np_teclas Button.ativa:hover { background: $primary; color: auto; }
-    #np_teclas Button.ativa:focus { text-style: bold underline; }
+    #np_teclas Button:focus { text-style: bold underline; }
+    #np_teclas Button.ativa, #np_teclas Button.ativa:hover { background: $foreground; color: $background; }
     #np_creditos { height: auto; margin-top: 1; }
     #np_visual { height: 8; margin-top: 1; }
     #np_esp { width: 1fr; height: 100%; }
@@ -2185,6 +2184,10 @@ class Discos(App):
         self.volume = v if isinstance(v, int) and 0 <= v <= 100 else 100
         self._retomar, self.reiniciado = True, False  # a fila da última vez ainda não voltou
         self.mpris = None  # os controles de mídia do sistema (GNOME)
+
+    def check_action(self, action, parameters):
+        """F9 só aparece (e só vale) com uma tarefa rodando: o rodapé já é apertado."""
+        return bool(self.proc) if action == "cancelar" else True
 
     def w(self, seletor, tipo=None):
         """Widget da tela principal, mesmo com uma janela (modal) aberta por cima.
@@ -5646,6 +5649,7 @@ class Discos(App):
                                      stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                                      errors="replace", start_new_session=True)
         self.args_tarefa = args
+        self.refresh_bindings()
         self.trava(True)
         self.w("#tarefa").add_class("ativa")
         self.w("#nome_tarefa").update(f"[b]{escape(nome)}[/]")
@@ -5699,6 +5703,7 @@ class Discos(App):
 
     def acabou(self, d):
         self.proc = None
+        self.refresh_bindings()
         self.w("#np_mini_tarefa").update("")
         d["texto"] = minuscula(msg(d.get("texto", "")))
         cor, texto = {"fim": ("green", d.get("texto", "")), "cancelado": ("yellow", tr("tarefa cancelada.")),
