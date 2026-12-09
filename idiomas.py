@@ -852,8 +852,9 @@ MANUAL = {"en": _ARTE + r"""                                 plays · records ·
   the bottom) opens it again.
 
   m (or [ mini ]) keeps just the essentials in a small window; m, Esc or
-  [ ▣ ] goes back. With the window minimized, the system media controls (in
-  GNOME, in the notification area) show the track and the buttons.
+  [ ▣ ] goes back. Drag it to move the window; right-click opens the window
+  menu. With the window minimized, the system media controls (in GNOME, in the
+  notification area) show the track and the buttons.
 
   The VCR display:
       ╔══════════════════════════════════╗
@@ -1105,7 +1106,8 @@ MANUAL = {"en": _ARTE + r"""                                 plays · records ·
   戻り、t(またはメニューの「再生中」、下のトラックをクリック)で再び開きます。
 
   m(または [ ミニ ])で必要な部分だけの小さなウィンドウになり、m、Esc、[ ▣ ]
-  で戻ります。ウィンドウを最小化しているときは、システムのメディア操作(GNOME
+  で戻ります。ドラッグでウィンドウを移動でき、右クリックでウィンドウメニューを
+  開きます。ウィンドウを最小化しているときは、システムのメディア操作(GNOME
   では通知エリア)にトラックとボタンが表示されます。
 
   ビデオデッキ風の表示:

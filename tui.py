@@ -286,7 +286,8 @@ AJUDA = r"""
   t (ou "Tocando agora" no menu, ou clicar na faixa embaixo) abre de novo.
 
   m (ou [ mini ]) deixa só o essencial numa janela pequena; m, Esc ou
-  [ ▣ ] volta. Com a janela minimizada, os controles de mídia do sistema
+  [ ▣ ] volta. Arraste por ele para mover a janela; o botão direito abre o
+  menu da janela. Com a janela minimizada, os controles de mídia do sistema
   (no GNOME, na área de notificações) mostram a faixa e os botões.
 
   O visor do videocassete:
@@ -4363,6 +4364,8 @@ class Discos(App):
         pag = self.w("#agora")
         if not visivel(pag):
             return
+        if self.mini and self.ponte:  # sem barra de título, o resto do mini player arrasta a janela
+            self.ponte.manda(mini_fixas=[self.w("#np_prog").region.y, self.w("#np_teclas").region.y])
         r = pag.content_region
         W, H = r.width, r.height
         if W < 20 or H < 6:

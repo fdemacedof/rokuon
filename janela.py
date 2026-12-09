@@ -11,6 +11,7 @@ uma mensagem JSON por linha:
                        virada {x, y, w, h, de, para} ou null (o vinil virando de lado, no lugar da
                        capa do player; de e para são os SVGs das duas faces),
                        mini {cols, linhas} ou null (a janela encolhe para o mini player, ou volta),
+                       mini_fixas [linhas] (no mini player, as linhas com controles: o resto arrasta),
                        traz true (os controles de mídia pediram a janela),
                        escolhe_arquivo {id, titulo, pasta, tipos, varios}
   janela -> interface: celula [largura, altura] em pixels, arquivo {id, caminho, caminhos},
@@ -263,6 +264,8 @@ class Conteudo(Gtk.Overlay):
         self.term.drag_dest_set(Gtk.DestDefaults.ALL, [Gtk.TargetEntry.new("text/uri-list", 0, 0)],
                                 Gdk.DragAction.COPY)
         self.term.connect("drag-data-received", self.soltou)
+        self.mini_fixas = []
+        self.term.connect("button-press-event", self.clique_mini)
 
     def fonte(self, escolha):
         """A fonte escolhida em Configurações → Fonte, no tamanho proporcional ao do sistema.
@@ -280,6 +283,21 @@ class Conteudo(Gtk.Overlay):
             desc.set_family(f"{familia}, DejaVu Sans Mono")
             desc.set_size(round(tam * fator) * Pango.SCALE)
         return desc
+
+    def clique_mini(self, _w, ev):
+        """O mini player não tem barra de título: arrastar por ele move a janela (menos nas linhas
+        com controles, que a interface informa) e o botão direito abre o menu da janela."""
+        topo = self.get_toplevel()
+        if not getattr(topo, "medida_mini", None) or ev.type != Gdk.EventType.BUTTON_PRESS:
+            return False
+        if ev.button == 3:
+            topo.get_window().show_window_menu(ev)
+            return True
+        pad = self.term.get_style_context().get_padding(Gtk.StateFlags.NORMAL)
+        if ev.button == 1 and int((ev.y - pad.top) / self.term.get_char_height()) not in self.mini_fixas:
+            topo.begin_move_drag(ev.button, int(ev.x_root), int(ev.y_root), ev.time)
+            return True
+        return False
 
     def tecla(self, _w, ev):
         """Ctrl+= / Ctrl++ aumenta a fonte, Ctrl+- diminui, Ctrl+0 volta ao normal; a interface guarda."""
@@ -364,6 +382,8 @@ class Conteudo(Gtk.Overlay):
                 self.muda_crt(d["crt"] if d["crt"] in CRT_NIVEIS else None)
             if "mini" in d:
                 self.manda_janela("mini", d["mini"])
+            if "mini_fixas" in d:
+                self.mini_fixas = d["mini_fixas"]
             if d.get("traz"):
                 self.manda_janela("present")
             if "fonte" in d:  # a interface recebe as medidas novas pelo char-size-changed
@@ -714,8 +734,13 @@ class Janela(Gtk.Window):
         self.connect("delete-event", self.fechando)
         self.conteudo.term.grab_focus()
 
+    # o GTK leva um instante para refazer a moldura: mudar o tamanho junto com a barra de título
+    # usaria as medidas antigas, e a janela cresceria um pouco a cada volta
+    ESPERA_MOLDURA = 80
+
     def mini(self, medida):
-        """Encolhe para o mini player (`medida` em células) ou volta como estava."""
+        """Encolhe para o mini player (`medida` em células), sem a barra de título, ou volta como
+        estava."""
         if medida and not self.medida_mini:
             maximizada = self.is_maximized()
             self.normal = (*self.get_size(), maximizada)
@@ -727,20 +752,29 @@ class Janela(Gtk.Window):
             if self.normal[2]:  # o sistema leva um instante para tirar do maximizado
                 GLib.timeout_add(200, self.sai_do_maximizado)
             else:
-                self.encolhe()
+                self.tira_barra()
         elif voltando:
-            largura, altura, maximizada = self.normal
-            self.normal = None
-            self.resize(largura, altura)
-            if maximizada:
-                GLib.timeout_add(120, lambda: self.maximize() or False)
+            normal, self.normal = self.normal, None
+            self.set_decorated(True)
+            GLib.timeout_add(self.ESPERA_MOLDURA, self.volta_tamanho, normal)
 
     def sai_do_maximizado(self):
         """Guarda o tamanho de antes de maximizar: é a ele que o sistema volta ao desmaximizar, e
         sem isso a janela ficaria do tamanho do mini player."""
         if self.medida_mini:
             self.normal = (*self.get_size(), True)
-            self.encolhe()
+            self.tira_barra()
+        return False
+
+    def tira_barra(self):
+        self.set_decorated(False)  # a borda do ROKUON já emoldura
+        GLib.timeout_add(self.ESPERA_MOLDURA, self.encolhe)
+
+    def volta_tamanho(self, normal):
+        if not self.medida_mini:  # não entrou no mini de novo nesse meio-tempo
+            self.resize(normal[0], normal[1])
+            if normal[2]:
+                GLib.timeout_add(120, lambda: self.maximize() or False)
         return False
 
     def encolhe(self):
