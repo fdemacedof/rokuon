@@ -964,6 +964,20 @@ def quadros_virada(de, para, larg, alt, fundo, n=14, modo="sextantes"):
 # ---------- vinil: gravar um lado pela interface de áudio ----------
 
 PASSO_NIVEL = 0.1  # segundos entre as medidas de nível (o medidor da tela e a análise depois)
+MAX_LADO = 30 * 60  # o lado mais longo de um LP: antes disso, silêncio nenhum encerra a gravação
+FOLGA_LADO = 5      # segundos gravados além do máximo
+
+
+def onde_desceu(rms, piso, passo=PASSO_NIVEL):
+    """Durante a gravação: (índice onde a agulha começou a arranhar, ou None; o novo piso).
+    Olha o último segundo (a mediana, para um estalo sozinho não contar): bem acima do mais
+    quieto até agora ou, se a agulha já estava no disco, acima do chiado de qualquer entrada."""
+    janela = int(1 / passo)
+    if len(rms) < janela:
+        return None, piso
+    med = sorted(rms[-janela:])[janela // 2]
+    piso = med if piso is None else min(piso, med)
+    return (len(rms) - janela if med > piso + 20 or med > -60 else None), piso
 
 
 def _numeros(txt, campo):
@@ -988,8 +1002,11 @@ def cmd_entradas(a):
 
 
 def cmd_grava_vinil(a):
-    """Mede o nível da entrada e, com --saida, grava em FLAC até receber 'para' no stdin (ou um
-    SIGTERM). Eventos: nivel {pico, rms, seg, clipes} a cada 0,1 s; gravado {arq, seg, clipes}.
+    """Mede o nível da entrada e, com --saida, grava um lado em FLAC. A contagem começa quando a
+    agulha arranha o disco (o silêncio antes sai na montagem) e silêncios não encerram: para
+    sozinho FOLGA_LADO depois de MAX_LADO, ou antes com 'para' no stdin (ou um SIGTERM).
+    Eventos: nivel {pico, rms, seg, clipes, agulha} a cada 0,1 s; gravado {arq, seg, clipes, sozinho},
+    com a duração que o lado vai ter depois do corte.
     As medidas ficam também em <saida>.niveis.json, para cortar o silêncio e achar as músicas."""
     Gst = inicia_gst()
     from gi.repository import GLib
@@ -1008,7 +1025,8 @@ def cmd_grava_vinil(a):
                          f"level name=nivel interval={int(PASSO_NIVEL * Gst.SECOND)} ! {saida}")
     if a.saida:
         p.get_by_name("saida").set_property("location", a.saida)
-    estado = {"rms": [], "pico": [], "clipes": 0, "parando": False, "erro": None}
+    estado = {"rms": [], "pico": [], "clipes": 0, "parando": False, "erro": None,
+              "agulha": None, "piso": None, "sozinho": False}
     laco = GLib.MainLoop()
 
     def para(*_):
@@ -1030,8 +1048,17 @@ def cmd_grava_vinil(a):
             estado["clipes"] += any(v > -0.1 for v in pico)
             estado["rms"].append(round(max(rms), 1))
             estado["pico"].append(round(max(pico), 1))
+            if a.saida and estado["agulha"] is None:
+                estado["agulha"], estado["piso"] = onde_desceu(estado["rms"], estado["piso"])
+            ini = estado["agulha"]
+            contados = len(estado["rms"]) - (ini or 0)
             evento("nivel", pico=[round(v, 1) for v in pico], rms=[round(v, 1) for v in rms],
-                   seg=round(len(estado["rms"]) * PASSO_NIVEL, 1), clipes=estado["clipes"])
+                   seg=round(contados * PASSO_NIVEL, 1) if ini is not None or not a.saida else 0,
+                   clipes=estado["clipes"], agulha=ini is not None)
+            # sem a agulha detectada, o tempo conta do começo: nunca grava sem fim
+            if a.saida and not estado["parando"] and contados * PASSO_NIVEL >= MAX_LADO + FOLGA_LADO:
+                estado["sozinho"] = True
+                para()
         elif m.type == Gst.MessageType.EOS:
             laco.quit()
         elif m.type == Gst.MessageType.ERROR:
@@ -1069,11 +1096,12 @@ def cmd_grava_vinil(a):
     if estado["erro"]:
         raise Erro(estado["erro"])
     if a.saida:
-        seg = len(estado["rms"]) * PASSO_NIVEL
+        ini, fim = corte_vinil(estado["rms"])
+        seg = round(fim - ini, 1)
         Path(a.saida + ".niveis.json").write_text(json.dumps(
             {"passo": PASSO_NIVEL, "rms": estado["rms"], "pico": estado["pico"]}))
         if JSON:
-            evento("gravado", arq=a.saida, seg=seg, clipes=estado["clipes"])
+            evento("gravado", arq=a.saida, seg=seg, clipes=estado["clipes"], sozinho=estado["sozinho"])
         else:
             print(f"\n{a.saida}: {mmss(seg)}, {estado['clipes']} momentos com clipe")
 
@@ -1092,9 +1120,17 @@ def corte_vinil(rms, passo=PASSO_NIVEL):
         return 0, len(rms) * passo
     medianas = [sorted(rms[k:k + janela])[janela // 2] for k in range(len(rms) - janela + 1)]
     piso = min(medianas)
-    musica = sorted(rms)[int(len(rms) * 0.7)]  # 70% do tempo é música
+    # o nível da música se mede até o último trecho forte: a gravação vai até o tempo máximo de um
+    # lado, e o sulco final girando (que pode ser a maior parte) não entra na conta
+    forte = sorted(rms)[int(len(rms) * 0.95)] - 20
+    ultimo = next((k for k in range(len(medianas) - 1, -1, -1) if medianas[k] > forte), len(medianas) - 1)
+    ate = sorted(rms[:ultimo + janela])
+    musica = ate[int(len(ate) * 0.7)]  # 70% do tempo é música
     if musica - piso < 25:  # sem silêncio nenhum: a agulha já estava no disco
-        return 0, len(rms) * passo
+        total = len(rms) * passo
+        # só sai o sulco final, e só se girou mais de um minuto: menos que isso pode ser música baixa
+        calmo = next((k for k, v in enumerate(medianas[::-1]) if v > musica - 15), 0) * passo
+        return 0, round(total - calmo + 5, 1) if calmo > 60 else total
     agulha = piso + 20  # a agulha no sulco: chiado bem acima do silêncio da entrada
     som = max(musica - 15, agulha)  # música: perto do nível de sempre do disco
 

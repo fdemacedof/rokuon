@@ -5393,6 +5393,8 @@ class Discos(App):
                 arq = final
             self.vin["gravados"][lado] = {"arq": str(arq), "seg": d["seg"], "clipes": d.get("clipes", 0)}
             aviso = f"lado {lado} gravado: {tempo(d['seg'])}."
+            if d.get("sozinho"):
+                aviso += " parou sozinho, no tempo máximo de um lado."
             if d.get("clipes"):
                 aviso += f" clipou em {d['clipes']} momento{'s' * (d['clipes'] != 1)}: baixe o ganho e grave de novo."
             self.notify(escape(aviso), severity="warning" if d.get("clipes") else "information", timeout=10)
@@ -5444,8 +5446,9 @@ class Discos(App):
             alerta = f" [b {amarelo}]▲ clipe[/]" if clipou else ""
             linhas.append(f"{nome} {barra} {pico:6.1f} dB{alerta}")
         if self.gravando:
-            dica = f"[b]● gravando lado {escape(self.gravando)}[/b]  {tempo(d['seg'])}" \
-                   f"   pico máximo {self.vin_maximo:.1f} dB"
+            estado = f"gravando lado {escape(self.gravando)}[/b]  {tempo(d['seg'])}" if d.get("agulha") \
+                else f"lado {escape(self.gravando)}: esperando a agulha[/b]"
+            dica = f"[b]● {estado}   pico máximo {self.vin_maximo:.1f} dB"
             n = d.get("clipes", 0)
             dica += (f" · [b {amarelo}]▲ clipou {n} {'vez' if n == 1 else 'vezes'}: baixe o ganho e grave "
                      f"o lado de novo[/]") if n else " · sem clipe"
