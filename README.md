@@ -1,5 +1,7 @@
 # 録音 ROKUON
 
+**Português** · [English](README.en.md)
+
 Uma aplicação de visual minimalista e retrô para **ler, gravar e catalogar CDs, vinis e DVDs**
 no Linux. *Rokuon* (録音) quer dizer "gravação".
 
@@ -104,12 +106,25 @@ verdade.
 
 ![A interface no terminal](docs/terminal.png)
 
+## Em desenvolvimento
+
+Funciona, mas é novo ou ainda está em teste:
+
+- **Vinil** (gravar e tocar): testado com poucos discos e uma interface de áudio só.
+- **Busca por foto**: o modelo de visão local às vezes lê errado (um título sem o logo,
+  nomes da contracapa tomados por faixas). Confira a ficha antes de concluir. Mandar as
+  fotos pelo celular (QR) ainda não foi testado com um celular de verdade.
+- **Discogs e Wikipédia no vinil**: num vinil que também está no MusicBrainz, a ficha
+  técnica mostra os créditos de cada lado junto com os da primeira faixa.
+- **Manual** (Ajuda): ainda não fala do vinil.
+- **macOS**: beta (veja abaixo).
+
 ## Instalar
 
 Baixe o `.deb` da [última versão](https://github.com/fdemacedof/rokuon/releases/latest) e:
 
 ```sh
-sudo apt install ./rokuon_1.1_all.deb
+sudo apt install ./rokuon_1.2_all.deb
 ```
 
 Ou gere a partir do código:
@@ -153,7 +168,8 @@ Sem a chave, o vinil é buscado só no MusicBrainz e na Wikipédia.
 
 ### macOS (beta)
 
-Ainda em teste: escrito no Linux e não testado num Mac. Precisa do
+Ainda em teste: escrito no Linux. No primeiro teste num Mac a janela abriu, mas o som e os
+MKVs não tocavam; a correção está nesta versão e ainda não foi conferida num Mac. Precisa do
 [Homebrew](https://brew.sh); em Macs com chip Apple (macOS 15 ou mais novo) as dependências vêm
 prontas, em Macs Intel o GTK e o VTE são compilados na instalação (demora).
 
