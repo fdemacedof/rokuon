@@ -591,6 +591,8 @@ TEXTOS = {
 # ---------- as frases do backend (disco): {nome} é um dado no meio da frase ----------
 
 MENSAGENS = {
+    "baixando a capa": ("downloading the cover", "ジャケットをダウンロード中"),
+    "buscando a ficha técnica": ("fetching the credits", "クレジットを取得中"),
     "dê as fotos ou o nome do disco (--album, --artista ou --codigo).": ("give the photos or the disc's name (--album, --artista or --codigo).",
                                                                          "写真かディスクの名前を指定してください (--album、--artista、--codigo)。"),
     # MakeMKV e Discogs (só no repo principal)

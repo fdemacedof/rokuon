@@ -2967,7 +2967,10 @@ def cmd_retag(a):
 
     total, discos = len(lidas), alb.get("discos") or 1
     renomes = []
-    for (_, _, arq), (n, (titulo, artista)) in zip(lidas, sorted(alb["faixas"].items())):
+    prog = Progresso(total + 2)  # as faixas, a capa e a ficha técnica (as duas pela internet: as lentas)
+    for k, ((_, _, arq), (n, (titulo, artista))) in enumerate(zip(lidas, sorted(alb["faixas"].items()))):
+        prog.item = f"{n:02d} {titulo}"
+        prog.mostra(k)
         troca_tags(arq, {
             "TITLE": titulo, "ARTIST": artista or alb["artista"], "ALBUMARTIST": alb["artista"],
             "ALBUM": alb["album"], "DATE": alb["data"][:4] or None,
@@ -2993,13 +2996,18 @@ def cmd_retag(a):
         except OSError:
             pass
     if not any((destino / f"cover{e}").exists() for e in (".jpg", ".png")):
+        prog.item = "baixando a capa"
+        prog.mostra(total, forca=True)
         if alb.get("id"):
             baixa_capa_mb(alb["id"], destino / "cover.jpg")
         elif alb.get("capa_url"):
             baixa_url(alb["capa_url"], destino / "cover")
         capa_guardada(alb, abre_flac(next(destino.glob("*.flac")))[0].get("MUSICBRAINZ_DISCID"), destino)
     if alb.get("id"):
+        prog.item = "buscando a ficha técnica"
+        prog.mostra(total + 1, forca=True)
         ficha(alb["id"], None, alb["album"])
+    prog.fim()
     termina(f"{alb['artista']} - {alb['album']}: {total} faixas com os dados novos.", destino)
 
 
