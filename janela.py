@@ -34,6 +34,9 @@ gi.require_version("Vte", "2.91")
 gi.require_version("GdkPixbuf", "2.0")
 from gi.repository import Gdk, GdkPixbuf, Gio, Gtk, Pango, Vte  # noqa: E402
 
+import idiomas  # noqa: E402
+from idiomas import tr  # noqa: E402
+
 Gdk.set_program_class("rokuon")
 
 PASTA = Path(__file__).resolve().parent
@@ -299,8 +302,15 @@ class Conteudo(Gtk.Overlay):
     # ---------- conversa com a interface ----------
 
     def aceita(self, *_):
-        self.cliente, _ = self.servidor.accept()
-        GLib.io_add_watch(self.cliente.fileno(), GLib.IO_IN | GLib.IO_HUP | GLib.IO_ERR, self.recebe)
+        """A interface conectou. Pode ser de novo (trocou o idioma e reiniciou): o que a anterior
+        pôs por cima sai, e ela manda tudo outra vez."""
+        cliente, _ = self.servidor.accept()
+        self.cliente, self.buf = cliente, b""
+        self.capa, self.logo = None, None
+        self.posiciona()
+        self.posiciona_logo()
+        self.recebe_virada(None)
+        GLib.io_add_watch(cliente.fileno(), GLib.IO_IN | GLib.IO_HUP | GLib.IO_ERR, self.recebe, cliente)
         self.manda_celula()
         return True
 
@@ -315,10 +325,12 @@ class Conteudo(Gtk.Overlay):
         self.manda(celula=[self.term.get_char_width(), self.term.get_char_height()])
         self.posiciona()
 
-    def recebe(self, _fd, cond):
-        bloco = self.cliente.recv(65536) if cond & GLib.IO_IN else b""
+    def recebe(self, _fd, cond, cliente):
+        bloco = cliente.recv(65536) if cond & GLib.IO_IN else b""
         if not bloco:
-            self.cliente = None
+            if cliente is self.cliente:
+                self.cliente = None
+            cliente.close()
             return False
         self.buf += bloco
         *linhas, self.buf = self.buf.split(b"\n")
@@ -634,16 +646,18 @@ class Conteudo(Gtk.Overlay):
     def escolhe_arquivo(self, pedido):
         topo = self.get_toplevel()
         pasta = pedido.get("pasta")
-        dialogo = Gtk.FileChooserNative.new(pedido.get("titulo", "Escolher imagem"),
+        idiomas.define()  # pode ter mudado desde que a janela abriu
+        dialogo = Gtk.FileChooserNative.new(pedido.get("titulo", tr("Escolher imagem")),
                                             topo if isinstance(topo, Gtk.Window) else None,
                                             Gtk.FileChooserAction.SELECT_FOLDER if pasta
-                                            else Gtk.FileChooserAction.OPEN, "Escolher", "Cancelar")
+                                            else Gtk.FileChooserAction.OPEN, tr("Escolher"), tr("Cancelar"))
         if pasta:
             dialogo.set_current_folder(str(Path.home()))
         elif pedido.get("tipos") or pedido.get("iso"):
             tipos = pedido.get("tipos") or ["iso"]
             filtro = Gtk.FileFilter()
-            filtro.set_name(" ou ".join(x.upper() for x in tipos))
+            nomes = [x.upper() for x in tipos]
+            filtro.set_name(tr("{a} ou {b}", a=nomes[0], b=nomes[1]) if len(nomes) == 2 else nomes[0])
             for x in tipos:
                 filtro.add_pattern(f"*.{x}")
                 filtro.add_pattern(f"*.{x.upper()}")
@@ -654,7 +668,7 @@ class Conteudo(Gtk.Overlay):
             varios = pedido.get("varios")  # as fotos do CD: o leitor também aceita WebP
             dialogo.set_select_multiple(bool(varios))
             filtro = Gtk.FileFilter()
-            filtro.set_name("Imagens (JPEG, PNG, WebP)" if varios else "Imagens (JPEG, PNG)")
+            filtro.set_name(tr("Imagens (JPEG, PNG, WebP)") if varios else tr("Imagens (JPEG, PNG)"))
             for tipo in ("image/jpeg", "image/png") + (("image/webp",) if varios else ()):
                 filtro.add_mime_type(tipo)
             dialogo.add_filter(filtro)

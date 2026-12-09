@@ -19,6 +19,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # plataforma.py fica ao lado
 import plataforma as plat  # noqa: E402  (tudo o que muda entre Linux e Mac)
+import idiomas  # noqa: E402  (só a página do celular: a linha de comando fica em português)
 
 DEV = os.environ.get("DISCO_DEV") or plat.dispositivo()
 AGENTE = "cd-rip-script/1.0"
@@ -2682,7 +2683,7 @@ def cmd_recebe_fotos(a):
     token = secrets.token_hex(6).upper()  # em maiúsculas o QR fica menor (modo alfanumérico)
     cores = dict(zip(("fundo", "borda", "texto", "destaque"), (a.cores or "#151515,#00c0c0,#00e000,#0050c0").split(",")))
     lum = lambda h: sum(int(h[i:i + 2], 16) * k for i, k in ((1, .299), (3, .587), (5, .114))) / 255
-    pagina = PAGINA_FOTOS
+    pagina = idiomas.pagina_fotos(PAGINA_FOTOS)
     for k, v in {"FUNDO": cores["fundo"], "TEXTO": cores["texto"], "BORDA": cores["borda"],
                  "DESTAQUE": cores["destaque"], "SOBRE": "#000" if lum(cores["destaque"]) > .6 else "#fff",
                  "MAX": str(a.max), "DICA": (a.dica or "capa, contracapa ou o disco").replace("<", "")}.items():
