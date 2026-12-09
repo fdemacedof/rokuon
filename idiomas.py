@@ -113,6 +113,9 @@ TEXTOS = {
     "descer": ("move down", "下へ"),
     "visualização": ("visualization", "ビジュアル"),
     "fechar": ("close", "閉じる"),
+    "mini player": ("mini player", "ミニプレーヤー"),
+    "[ mini ]": ("[ mini ]", "[ ミニ ]"),
+    "nada tocando.": ("nothing is playing.", "再生中の曲はありません。"),
     # capa e painéis
     "[dim]↑ inserir capa[/]": ("[dim]↑ add cover[/]", "[dim]↑ ジャケットを追加[/]"),
     "tocar": ("play", "再生"),
@@ -848,6 +851,10 @@ MANUAL = {"en": _ARTE + r"""                                 plays · records ·
   Esc goes back; t (or "Now playing" in the menu, or clicking the track at
   the bottom) opens it again.
 
+  m (or [ mini ]) keeps just the essentials in a small window; m, Esc or
+  [ ▣ ] goes back. With the window minimized, the system media controls (in
+  GNOME, in the notification area) show the track and the buttons.
+
   The VCR display:
       ╔══════════════════════════════════╗
       ║ ▶ 再生        07   01:07 / 04:05 ║      ▶ 再生     playing
@@ -934,6 +941,7 @@ MANUAL = {"en": _ARTE + r"""                                 plays · records ·
   a        shuffle (playlist)      del      remove from the playlist
   t        open the player         alt+↑↓   change the order
   v        visualization (player)
+  m        mini player
 
   SCREEN                           GENERAL
   esc      menu / back             f5       reload disc and folders
@@ -1096,6 +1104,10 @@ MANUAL = {"en": _ARTE + r"""                                 plays · records ·
   再生を始めるとメニューが畳まれ、プレーヤーが画面全体に表示されます。Esc で
   戻り、t(またはメニューの「再生中」、下のトラックをクリック)で再び開きます。
 
+  m(または [ ミニ ])で必要な部分だけの小さなウィンドウになり、m、Esc、[ ▣ ]
+  で戻ります。ウィンドウを最小化しているときは、システムのメディア操作(GNOME
+  では通知エリア)にトラックとボタンが表示されます。
+
   ビデオデッキ風の表示:
       ╔══════════════════════════════════╗
       ║ ▶ 再生        07   01:07 / 04:05 ║      ▶ 再生     再生中
@@ -1186,6 +1198,7 @@ MANUAL = {"en": _ARTE + r"""                                 plays · records ·
   a        シャッフル              del      プレイリストから外す
   t        プレーヤーを開く        alt+↑↓   順番を変更
   v        ビジュアル切替
+  m        ミニプレーヤー
 
   画面                             全般
   esc      メニュー / 戻る         f5       ディスクとフォルダを再読込

@@ -35,6 +35,7 @@ from textual.widgets import (Button, Checkbox, ContentSwitcher, Footer, Header, 
                              SelectionList, Static)
 
 import idiomas  # noqa: E402  (fica ao lado; define o idioma ao ser importado)
+import mpris  # noqa: E402
 from idiomas import dado, msg, tr, trn  # noqa: E402
 
 
@@ -284,6 +285,10 @@ AJUDA = r"""
   Ao tocar algo, o menu se recolhe e o player ocupa a tela. Esc volta;
   t (ou "Tocando agora" no menu, ou clicar na faixa embaixo) abre de novo.
 
+  m (ou [ mini ]) deixa só o essencial numa janela pequena; m, Esc ou
+  [ ▣ ] volta. Com a janela minimizada, os controles de mídia do sistema
+  (no GNOME, na área de notificações) mostram a faixa e os botões.
+
   O visor do videocassete:
       ╔══════════════════════════════════╗
       ║ ▶ 再生        07   01:07 / 04:05 ║      ▶ 再生     tocando
@@ -374,6 +379,7 @@ AJUDA = r"""
   a        random (playlist)       del      remove da playlist
   t        abre o player           alt+↑↓   muda a ordem
   v        visualização (player)
+  m        mini player
 
   TELA                             GERAL
   esc      menu / volta            f5       relê disco e pastas
@@ -957,6 +963,7 @@ class PaginaTocando(Vertical):
         Binding("right_square_bracket", "app.proxima", tr("próxima")),
         Binding("x", "app.parar", tr("parar")),
         Binding("v", "app.troca_visual", tr("visualização")),
+        Binding("m", "app.mini", tr("mini player")),
     ]
 
     def on_resize(self):
@@ -981,6 +988,7 @@ class PaginaTocando(Vertical):
                     yield Button("[ ■ ]", id="np_stop")
                     yield Button("[ ▶▶ ]", id="np_prox")
                     yield Button(tr("random"), id="np_alea")
+                    yield Button(tr("[ mini ]"), id="np_mini")
                 yield Static(id="np_creditos")
                 with Container(id="np_vcaixa"):  # vinil: o disco girando, com a arte no selo
                     yield LogoDisco(id="np_vinil")
@@ -1833,6 +1841,7 @@ class Discos(App):
         Binding("f9", "cancelar", tr("cancelar tarefa")),
         Binding("escape", "menu", tr("menu")),
         Binding("t", "tela_tocando", tr("tocando"), show=False),
+        Binding("m", "mini", tr("mini player"), show=False),
         Binding("f2", "painel('menu')", tr("menu lateral"), show=False),
         Binding("f3", "painel('lista')", tr("lista de álbuns"), show=False),
         Binding("f4", "painel('capa')", tr("capa"), show=False),
@@ -2035,6 +2044,14 @@ class Discos(App):
     #tam_linha { display: none; }
     #tam_linha > Label { width: 14; }
     #tam_linha > Select { width: 20; }
+    /* o mini player: a mesma página do player, só com o essencial, numa janela pequena */
+    Screen.mini Footer, Screen.mini Header, Screen.mini #tarefa, Screen.mini #div_menu { display: none; }
+    Screen.mini #agora { padding: 0 1; }
+    Screen.mini #np_capa { margin-right: 2; }
+    Screen.mini #np_album { margin-top: 0; }
+    Screen.mini #np_album, Screen.mini #np_artista { height: 1; text-wrap: nowrap; text-overflow: ellipsis; }
+    Screen.mini #np_visor, Screen.mini #np_prog { margin-top: 0; }
+    Screen.mini #np_vcaixa { dock: left; height: 100%; margin: 0 2 0 0; }
     #idioma_lista { height: auto; max-height: 8; }
     """
 
@@ -2083,6 +2100,8 @@ class Discos(App):
         self.dvd, self.tam_dvd = None, None
         self.ponte, self.razao, self.pedidos, self._capa_enviada = None, None, {}, None
         self.reiniciar = False  # trocou o idioma: ao sair, abre de novo
+        self.mini = False  # o mini player
+        self.mpris = None  # os controles de mídia do sistema (GNOME)
 
     def w(self, seletor, tipo=None):
         """Widget da tela principal, mesmo com uma janela (modal) aberta por cima.
@@ -2303,6 +2322,7 @@ class Discos(App):
                 self.ponte = None
         if self.ponte:  # a barra da janela já mostra o nome: sem repetir logo abaixo
             self.screen_stack[0].query_one(Header).display = False
+        self.liga_mpris()
         self.set_interval(0.12, self.gira_logo)
         self.set_interval(0.12, self.gira_vinil)
         self.set_interval(0.08, self.anda_scan)
@@ -2648,6 +2668,9 @@ class Discos(App):
     def action_menu(self):
         if self.w("#cores_hex_linha").has_class("ativa"):
             self.fecha_hex()
+            return
+        if self.mini:
+            self.muda_mini(False)
             return
         if self.np_aberto:
             self.fecha_tela_tocando()
@@ -3029,7 +3052,7 @@ class Discos(App):
 
     def entra_no_disco(self):
         """Disco novo no drive: vai para Reproduzir, a não ser que a pessoa esteja digitando."""
-        if len(self.screen_stack) > 1 or isinstance(self.focused, Input):
+        if len(self.screen_stack) > 1 or isinstance(self.focused, Input) or self.mini:
             return
         self.vai_para("disco")
         if self.focused is None or self.focused.id != "menu":
@@ -4293,7 +4316,7 @@ class Discos(App):
             self.ajusta_layout()
             self.atualiza_tela(tudo=True)
             self.atualiza_espectro()
-        self.lista_np().focus()
+        (self.w("#np_play") if self.mini else self.lista_np()).focus()
 
     def action_tela_tocando(self):
         self.abre_tela_tocando()
@@ -4301,6 +4324,7 @@ class Discos(App):
     def fecha_tela_tocando(self):
         if not self.np_aberto:
             return
+        self.muda_mini(False)
         self.np_aberto = False
         pagina, foco = self.np_antes or ("albuns", None)
         self.w("#paginas").current = pagina
@@ -4313,11 +4337,14 @@ class Discos(App):
             self.w("#menu").focus()
 
     def action_fecha_tela_tocando(self):
-        self.fecha_tela_tocando()
+        if self.mini:  # primeiro volta do mini para o player
+            self.muda_mini(False)
+        else:
+            self.fecha_tela_tocando()
 
     def atualiza_espectro(self):
         """O motor só mede o áudio com as barras à vista."""
-        quer = bool(self.fila) and self.visual == "barras" and self.w("#paginas").current == "agora"
+        quer = bool(self.fila) and self.visual == "barras" and self.w("#paginas").current == "agora" and not self.mini
         if self.motor and self.motor.poll() is None and self._esp != (self.motor, quer):
             self._esp = (self.motor, quer)
             self.motor_cmd(c="espectro", liga=quer)
@@ -4341,7 +4368,7 @@ class Discos(App):
         if W < 20 or H < 6:
             return
         razao = self.razao or razao_celula()
-        linhas = min(H, 40)
+        linhas = min(H, 12 if self.mini else 40)
         cols = round(linhas * razao)
         if cols > W * 0.45:
             cols = int(W * 0.45)
@@ -4349,15 +4376,18 @@ class Discos(App):
         tam = (cols, linhas) if linhas >= 6 and cols >= 10 else None
         alt_vis = max(3, min(10, H // 4))
         caixa = self.w("#np_visual")
-        caixa.display = self.visual != "nada" and not self.np_vinil_modo
+        caixa.display = self.visual != "nada" and not self.np_vinil_modo and not self.mini
         if self.np_vinil_modo:
             self.w("#np_vlista").styles.width = max(30, int(W * 0.42))
             vc = self.w("#np_vcaixa")
-            if vc.size.width and vc.size.height >= 4:
-                alt = vc.size.height
+            # no mini player o disco fica à esquerda, na altura toda, e a caixa tem o tamanho dele
+            vc.styles.width = min(round(H * razao), int(W * 0.45)) if self.mini else None
+            if self.mini or (vc.size.width and vc.size.height >= 4):
+                alt = H if self.mini else vc.size.height
                 larg = round(alt * razao)
-                if larg > vc.size.width:
-                    larg = vc.size.width
+                largura_max = int(W * 0.45) if self.mini else vc.size.width
+                if larg > largura_max:
+                    larg = largura_max
                     alt = max(4, round(larg / razao))
                 disco_ = self.w("#np_vinil", LogoDisco)
                 disco_.styles.width, disco_.styles.height = larg, alt
@@ -4392,12 +4422,106 @@ class Discos(App):
             return
         tinha_foco = self.focused is self.lista_np()
         self.np_vinil_modo = vinil
-        self.w("#np_vlista").display = self.w("#np_vcaixa").display = vinil
-        self.w("#np_fila_t").display = self.w("#np_fila").display = not vinil
+        self.mostra_partes_np()
         self.np_tam, self._larg_fila = None, None
         if tinha_foco:
             self.lista_np().focus()
         self.call_after_refresh(self.ajusta_np)
+
+    def mostra_partes_np(self):
+        """O que aparece no player: a fila e a lista do vinil ficam de fora do mini player."""
+        vinil, mini = self.np_vinil_modo, self.mini
+        self.w("#np_vcaixa").display = vinil
+        self.w("#np_vlista").display = vinil and not mini
+        self.w("#np_fila_t").display = self.w("#np_fila").display = not vinil and not mini
+
+    # ---------- o mini player ----------
+
+    MINI = (84, 12)  # colunas e linhas da janela no mini player
+
+    def action_mini(self):
+        if isinstance(self.screen, ModalScreen):
+            return
+        if not self.fila:
+            self.notify(tr("nada tocando."), timeout=3)
+            return
+        self.muda_mini(not self.mini)
+
+    @on(Button.Pressed, "#np_mini")
+    def _np_mini(self):
+        self.muda_mini(not self.mini)
+
+    def muda_mini(self, liga):
+        """A janela encolhe só com o player (ou volta ao tamanho de antes). No terminal, a tela não
+        muda de tamanho: fica só o player compacto."""
+        if liga == self.mini:
+            return
+        if liga:
+            self.fecha_escolha(devolve_foco=False)
+            self.abre_tela_tocando()
+        self.mini = liga
+        self.screen_stack[0].set_class(liga, "mini")
+        self.w("#np_mini", Button).label = "[ ▣ ]" if liga else tr("[ mini ]")
+        self.mostra_partes_np()
+        self.w("#np_creditos").display = not liga and bool(self.w("#np_creditos").renderable)
+        if self.ponte:
+            self.ponte.manda(mini=dict(zip(("cols", "linhas"), self.MINI)) if liga else None)
+        self.np_tam, self._larg_fila = None, None
+        self.ajusta_layout()
+        self.atualiza_espectro()
+        if liga:
+            self.w("#np_play").focus()
+        elif self.fila and self.np_aberto:
+            self.lista_np().focus()
+        self.call_after_refresh(self.ajusta_np)
+
+    # ---------- os controles de mídia do sistema ----------
+
+    def liga_mpris(self):
+        if self.is_headless and not os.environ.get("ROKUON_TESTE_MPRIS"):
+            return  # os testes automáticos não aparecem nos controles do sistema
+
+        def na_interface(acao):
+            return lambda *a: self.call_from_thread(acao, *a)
+
+        def alterna_se(queria_tocando):
+            def faz():
+                if self.fila and self.tocando != queria_tocando:
+                    self.action_pausa()
+            return faz
+
+        def busca(seg):
+            dur = self.dur or (self.fila.atual()["dur"] if self.fila else 0)
+            if dur:
+                self.busca_fracao(seg / dur)
+                self.mpris.buscou(self.seg)
+        self.mpris = mpris.Mpris({"anterior": na_interface(self.action_anterior), "proxima": na_interface(self.action_proxima),
+                                  "alterna": na_interface(self.action_pausa), "toca": na_interface(alterna_se(True)),
+                                  "pausa": na_interface(alterna_se(False)), "para": na_interface(self.action_parar),
+                                  "busca": na_interface(busca), "traz": na_interface(self.traz_janela),
+                                  "sai": na_interface(self.action_sair)}, pode_trazer=bool(self.ponte))
+
+    def traz_janela(self):
+        if self.ponte:
+            self.ponte.manda(traz=True)
+
+    def avisa_mpris(self):
+        """Diz aos controles de mídia o que está tocando (eles só avisam o sistema quando muda)."""
+        if not self.mpris:
+            return
+        if not self.fila:
+            self.mpris.atualiza("Stopped", None, False, 0.0)
+            return
+        f = self.fila.atual()
+        mi = self.marca_atual(f)
+        alb = self.album_de(f) or {}
+        marca = f["marcas"][mi] if mi is not None else {}
+        lado = self.virada and self.virada["para"]
+        self.mpris.atualiza("Playing" if self.tocando else "Paused", {
+            "id": f"{self.n_toca}_{mi or 0}", "dur": self.dur or f["dur"], "capa": alb.get("capa"),
+            "titulo": tr("lado {x}", x=lado) if lado else marca.get("titulo") or dado(f["titulo"]),
+            "artista": marca.get("artista") or dado(f.get("artista", "")), "album": dado(f.get("album", ""))},
+            bool(self.fila.proxima()), self.seg)
 
     def selo_de(self, alb):
         """A arte do selo: selo.jpg (ou .png) na pasta do álbum, se houver; senão a capa."""
@@ -4577,7 +4701,7 @@ class Discos(App):
             if vir:
                 texto_cred = tr("o disco virou.  [b]▶[/b] toca o lado {x}", x=escape(vir['para']))
             self.w("#np_creditos").update(texto_cred)
-            self.w("#np_creditos").display = bool(texto_cred)
+            self.w("#np_creditos").display = bool(texto_cred) and not self.mini
             alea = self.w("#np_alea", Button)
             alea.display = fila.modo == "playlist"
             alea.label = tr("random 入") if fila.aleatorio else tr("random 切")
@@ -4630,6 +4754,7 @@ class Discos(App):
         self.w("#np_prog", ProgressBar).update(progress=min(self.seg / dur, 1) * 100 if dur else 0)
 
     def atualiza_tocando(self):
+        self.avisa_mpris()
         caixa = self.w("#tocando")
         if not self.fila or self.np_aberto:  # no player, a barra de baixo seria repetida
             caixa.remove_class("ativa")

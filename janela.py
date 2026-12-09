@@ -10,6 +10,8 @@ uma mensagem JSON por linha:
                        crt "suave" | "media" | "forte" | null (a tela de tubo),
                        virada {x, y, w, h, de, para} ou null (o vinil virando de lado, no lugar da
                        capa do player; de e para são os SVGs das duas faces),
+                       mini {cols, linhas} ou null (a janela encolhe para o mini player, ou volta),
+                       traz true (os controles de mídia pediram a janela),
                        escolhe_arquivo {id, titulo, pasta, tipos, varios}
   janela -> interface: celula [largura, altura] em pixels, arquivo {id, caminho, caminhos},
                        soltou [caminhos] (arquivos arrastados para a janela)
@@ -310,9 +312,16 @@ class Conteudo(Gtk.Overlay):
         self.posiciona()
         self.posiciona_logo()
         self.recebe_virada(None)
+        self.manda_janela("mini", None)
         GLib.io_add_watch(cliente.fileno(), GLib.IO_IN | GLib.IO_HUP | GLib.IO_ERR, self.recebe, cliente)
         self.manda_celula()
         return True
+
+    def manda_janela(self, metodo, *args):
+        """Pede à janela de verdade (nos testes sem tela, o Conteudo fica em outra e nada acontece)."""
+        f = getattr(self.get_toplevel(), metodo, None)
+        if f:
+            f(*args)
 
     def manda(self, **d):
         if self.cliente:
@@ -353,6 +362,10 @@ class Conteudo(Gtk.Overlay):
                 self.recebe_virada(d["virada"])
             if "crt" in d:
                 self.muda_crt(d["crt"] if d["crt"] in CRT_NIVEIS else None)
+            if "mini" in d:
+                self.manda_janela("mini", d["mini"])
+            if d.get("traz"):
+                self.manda_janela("present")
             if "fonte" in d:  # a interface recebe as medidas novas pelo char-size-changed
                 self.term.set_font(self.fonte(d["fonte"]))
             if d.get("tamanho") in TAMANHOS:
@@ -694,10 +707,49 @@ class Janela(Gtk.Window):
         largura, altura = le_config().get("janela", [1480, 900])
         self.set_default_size(largura, altura)
         self.saindo = False
+        self.medida_mini, self.normal = None, None  # o mini player; o tamanho para onde voltar
         self.conteudo = Conteudo(comando, self.acabou)
         self.add(self.conteudo)
+        self.conteudo.term.connect("char-size-changed", lambda *_: self.encolhe())  # a letra mudou
         self.connect("delete-event", self.fechando)
         self.conteudo.term.grab_focus()
+
+    def mini(self, medida):
+        """Encolhe para o mini player (`medida` em células) ou volta como estava."""
+        if medida and not self.medida_mini:
+            maximizada = self.is_maximized()
+            self.normal = (*self.get_size(), maximizada)
+            if maximizada:
+                self.unmaximize()
+        voltando = self.medida_mini and not medida
+        self.medida_mini = medida
+        if medida:
+            if self.normal[2]:  # o sistema leva um instante para tirar do maximizado
+                GLib.timeout_add(200, self.sai_do_maximizado)
+            else:
+                self.encolhe()
+        elif voltando:
+            largura, altura, maximizada = self.normal
+            self.normal = None
+            self.resize(largura, altura)
+            if maximizada:
+                GLib.timeout_add(120, lambda: self.maximize() or False)
+
+    def sai_do_maximizado(self):
+        """Guarda o tamanho de antes de maximizar: é a ele que o sistema volta ao desmaximizar, e
+        sem isso a janela ficaria do tamanho do mini player."""
+        if self.medida_mini:
+            self.normal = (*self.get_size(), True)
+            self.encolhe()
+        return False
+
+    def encolhe(self):
+        m, term = self.medida_mini, self.conteudo.term
+        if m:
+            pad = term.get_style_context().get_padding(Gtk.StateFlags.NORMAL)
+            self.resize(m["cols"] * term.get_char_width() + pad.left + pad.right,
+                        m["linhas"] * term.get_char_height() + pad.top + pad.bottom)
+        return False
 
     def fechando(self, *_):
         """Fechar a janela pede para a interface sair (ela confirma se há tarefa rodando)."""
@@ -709,7 +761,7 @@ class Janela(Gtk.Window):
     def acabou(self):
         self.saindo = True
         cfg = le_config()
-        cfg["janela"] = list(self.get_size())
+        cfg["janela"] = list(self.normal[:2] if self.normal else self.get_size())  # não o tamanho do mini
         try:
             CONFIG.parent.mkdir(parents=True, exist_ok=True)
             CONFIG.write_text(json.dumps(cfg, indent=1))
