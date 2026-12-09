@@ -25,6 +25,7 @@ from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.color import Color
 from textual.css.query import NoMatches
+from textual.filter import DimFilter
 from textual.containers import Center, Container, Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen, Screen
 from textual.theme import Theme
@@ -546,19 +547,38 @@ def grava_config(cfg):
         pass
 
 
+def contraste(a, b):
+    """A razão de contraste entre duas cores (WCAG): 4,5 é o mínimo para texto ler bem."""
+    def luz(c):
+        canais = [x / 255 for x in (c.r, c.g, c.b)]
+        r, g, b = [x / 12.92 if x <= 0.03928 else ((x + 0.055) / 1.055) ** 2.4 for x in canais]
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b
+    claro, escuro = sorted((luz(a), luz(b)), reverse=True)
+    return (claro + 0.05) / (escuro + 0.05)
+
+
+def forca_dim(cores):
+    """Quanto do texto sobra no [dim]: 72%, ou mais nos temas de pouco contraste, como o petróleo."""
+    fundo, texto = Color.parse(cores["fundo"]), Color.parse(cores["texto"])
+    return next((f for f in (0.72, 0.78, 0.84, 0.9) if contraste(fundo.blend(texto, f), fundo) >= 4.5), 0.95)
+
+
 def tema(cores):
     """Tema do Textual com fundo, borda, texto e destaque escolhidos, tudo em cores sólidas."""
     fundo, borda = Color.parse(cores["fundo"]), Color.parse(cores["borda"])
     texto, destaque = Color.parse(cores["texto"]), Color.parse(cores["destaque"])
     claro = fundo.brightness > 0.5
     mexe = fundo.darken if claro else fundo.lighten
+    secundario = next((c for c in (texto.blend(fundo, f) for f in (0.25, 0.18, 0.1)) if contraste(c, fundo) >= 4.5), texto)
     nome = "rokuon-" + "".join(c.hex[1:] for c in (fundo, borda, texto, destaque))
     return Theme(
         name=nome.lower(), primary=destaque.hex, secondary=destaque.darken(0.15).hex,
         accent="#ffa62b", warning="#ffa62b", error="#ba3c5b", success="#4ebf71",
         foreground=texto.hex, background=fundo.hex,
         surface=mexe(0.04).hex, panel=mexe(0.08).hex, dark=not claro,
-        variables={"borda": borda.hex, "borda-suave": borda.blend(fundo, 0.55).hex},
+        # o texto secundário fica legível na fonte fina e com a tela de tubo
+        variables={"borda": borda.hex, "borda-suave": borda.blend(fundo, 0.55).hex,
+                   "text-muted": secundario.hex},
     )
 
 
@@ -1976,7 +1996,7 @@ class Discos(App):
     Colecao:focus .cartao.ativo { border: heavy $primary; }
     .cartao Static { height: auto; }
     .c_titulo { text-style: bold; }
-    .c_resto { color: $foreground 72%; }
+    .c_resto { color: $foreground 85%; }
     .detalhe { width: 1fr; height: 1fr; padding-left: 2; }
     .detalhe > .lista { height: 1fr; margin-top: 1; }
     .sem_lado { padding-left: 0; }
@@ -1988,7 +2008,7 @@ class Discos(App):
     PainelAlbum { height: 1fr; }
     PainelAlbum > .esq { layout: horizontal; height: auto; }
     PainelAlbum .info { width: 1fr; height: auto; }
-    PainelAlbum .acoes { layout: grid; grid-size: 8; grid-columns: auto; grid-rows: 1; grid-gutter: 0 2; height: auto; }
+    PainelAlbum .acoes { layout: grid; grid-size: 8; grid-columns: auto; grid-rows: 1; grid-gutter: 1 2; height: auto; }
     PainelAlbum .acoes Button { margin-right: 0; }
     PainelAlbum .capa { width: 24; height: 12; margin-right: 2; }
     PainelAlbum > .faixas { height: 1fr; margin-top: 1; }
@@ -2027,10 +2047,10 @@ class Discos(App):
 
     #tocando { height: 3; border: heavy $borda; padding: 0 1; display: none; }
     #tocando.ativa { display: block; }
-    #bt_nome { width: 34; text-style: bold; }
-    #bt_comp { width: 26; margin-left: 2; color: $text-muted; }
+    #bt_nome { width: 2fr; min-width: 20; text-style: bold; }
+    #bt_comp { width: 1fr; margin-left: 2; color: $text-muted; }
     #np_tempo { width: auto; margin: 0 2; }
-    #np_barra { width: 30; }
+    #np_barra { width: 1fr; min-width: 12; }
     #np_barra Bar { width: 1fr; }
     #ficha { width: 90; max-width: 95%; height: auto; max-height: 90%; padding: 1 2; background: $surface; border: heavy $borda; }
     #ficha_texto { height: auto; max-height: 75vh; margin-bottom: 1; }
@@ -2050,8 +2070,9 @@ class Discos(App):
     #np_teclas Button { height: 1; min-width: 0; width: auto; border: none; padding: 0; margin-right: 2;
                         background: $background; color: $text; text-style: bold; }
     #np_teclas Button:hover { background: $surface; }
-    #np_teclas Button.ativa { background: $primary; color: $background; }
     #np_teclas Button:focus { text-style: bold reverse; }
+    #np_teclas Button.ativa, #np_teclas Button.ativa:hover { background: $primary; color: auto; }
+    #np_teclas Button.ativa:focus { text-style: bold underline; }
     #np_creditos { height: auto; margin-top: 1; }
     #np_visual { height: 8; margin-top: 1; }
     #np_esp { width: 1fr; height: 100%; }
@@ -2070,6 +2091,7 @@ class Discos(App):
     /* o mini player: a mesma página do player, só com o essencial, numa janela pequena */
     Screen.mini Footer, Screen.mini Header, Screen.mini #tarefa, Screen.mini #div_menu { display: none; }
     Screen.mini #agora { padding: 0 1; }
+    Screen.mini Toast { width: 46; max-width: 60%; padding: 0 1; margin: 0; }
     Screen.mini #np_capa { margin-right: 2; }
     Screen.mini #np_album { margin-top: 0; }
     Screen.mini #np_album, Screen.mini #np_artista { height: 1; text-wrap: nowrap; text-overflow: ellipsis; }
@@ -2080,6 +2102,9 @@ class Discos(App):
 
     def __init__(self):
         super().__init__()
+        # o [dim] em cor de verdade, mais forte que o do terminal: a fonte é fina e há a tela de tubo
+        self._dim = DimFilter()
+        self._filters.append(self._dim)
         self.cfg = le_config()
         self.aplica_cores(salva=False)
         self.info = {"tipo": "?"}
@@ -2655,6 +2680,8 @@ class Discos(App):
         if pagina.startswith("pl:"):
             pagina = "playlists"
         if pagina in self.w("#menu", Menu).bloqueados:
+            self.notify(tr("coloque um CD de áudio para usar esta ferramenta.") if pagina == "cd" else
+                        tr("coloque um DVD ou disco de dados para usar esta ferramenta."), severity="warning")
             return
         alvo = {
             "assistir": "#lista_videos" if self.videoteca else "#b_importar_iso2",
@@ -2729,6 +2756,7 @@ class Discos(App):
 
     def aplica_cores(self, salva=True):
         cores = self.cfg["cores"]
+        self._dim.dim_factor = forca_dim(cores)
         t = tema(cores)
         self.register_theme(t)
         self.theme = t.name
@@ -4935,7 +4963,8 @@ class Discos(App):
         self.w("#pl_meta").update(" · ".join(filter(None, [
             trn("1 faixa", "{n} faixas", len(fx)),
             tempo(sum(f["dur"] for f in fx)) if fx else "",
-            trn("1 faixa sem arquivo", "{n} faixas sem arquivo", faltam) if faltam else ""])))
+            trn("1 faixa sem arquivo", "{n} faixas sem arquivo", faltam) if faltam else ""]))
+            if fx else tr("playlist vazia: use o + nas faixas de um álbum para adicionar."))
         larg = self.coluna(fx, lista)
         lista.add_options([self.prompt_faixa(f, None, k, larg) for k, f in enumerate(fx)])
         lista.col_mais = self.col_mais(fx, None, larg)

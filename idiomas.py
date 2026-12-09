@@ -115,6 +115,9 @@ TEXTOS = {
     "fechar": ("close", "閉じる"),
     "mini player": ("mini player", "ミニプレーヤー"),
     "[ mini ]": ("[ mini ]", "[ ミニ ]"),
+    "coloque um CD de áudio para usar esta ferramenta.": ("insert an audio CD to use this tool.", "このツールを使うには音楽CDを入れてください。"),
+    "coloque um DVD ou disco de dados para usar esta ferramenta.": ("insert a DVD or data disc to use this tool.", "このツールを使うには DVD またはデータディスクを入れてください。"),
+    "playlist vazia: use o + nas faixas de um álbum para adicionar.": ("empty playlist: use the + on an album's tracks to add music.", "空のプレイリストです。アルバムのトラックの + で追加できます。"),
     "nada tocando.": ("nothing is playing.", "再生中の曲はありません。"),
     # capa e painéis
     "[dim]↑ inserir capa[/]": ("[dim]↑ add cover[/]", "[dim]↑ ジャケットを追加[/]"),
