@@ -279,8 +279,9 @@ class Conteudo(Gtk.Overlay):
         instaladas = {f.get_name() for f in self.term.get_pango_context().list_families()}
         if familia and familia in instaladas:
             tam = (desc.get_size() / Pango.SCALE) or 11
-            # o que a fonte retrô não tem (setas, ▶, ⚠...) vem da DejaVu Sans Mono, que cabe na célula
-            desc.set_family(f"{familia}, DejaVu Sans Mono")
+            # o que a fonte retrô não tem (setas, ▶, ⚠...) vem da DejaVu Sans Mono, que cabe na célula;
+            # o japonês, da Unifont, um bitmap como as fontes retrô (se não houver, o sistema escolhe)
+            desc.set_family(f"{familia}, DejaVu Sans Mono, Unifont-JP")
             desc.set_size(round(tam * fator) * Pango.SCALE)
         return desc
 
