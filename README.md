@@ -27,9 +27,14 @@ temas de cores. Abre numa janela própria em que as capas aparecem em imagem de 
 - **CD → FLAC**: áudio sem perda, com tags e capa do MusicBrainz.
 - **Busca por foto**: CD fora do MusicBrainz? Escolha ou arraste para a janela até 3
   fotos da capa, contracapa, encarte ou do disco. Um modelo de visão local (Ollama) lê o
-  texto, e as edições do MusicBrainz com as mesmas durações do CD entram na frente; sem
-  nenhuma, a ficha fica com o que a foto mostra. `↗ MusicBrainz` abre o site para
-  associar o disco à edição, e da próxima vez ele é reconhecido sozinho.
+  texto e os compositores. As edições do MusicBrainz com as mesmas durações do CD entram
+  na frente, depois os álbuns da Wikipédia (pt e en) com a lista de faixas; sem nenhum, a
+  ficha fica com o que a foto mostra. `↗ MusicBrainz` abre o site para associar o disco à
+  edição, e da próxima vez ele é reconhecido sozinho. Um CD já gravado que ficou sem dados
+  ("Artista desconhecido") também tem o botão: escolha a edição, corrija o que precisar
+  (artista, álbum, ano e, em cada faixa, título, artista e compositores; numa coletânea, o
+  artista do álbum é "Vários"), e as tags, os nomes e a pasta mudam, sem
+  mexer no áudio. Sem foto que sirva, `dados à mão` abre a mesma tela em branco.
 - **Disco → ISO**: cópia exata de DVD ou disco de dados; "ignorar falhas" lê
   discos riscados com o ddrescue.
 - **DVD → MKV**: sem perda (MakeMKV) ou recomprimido em H.265 (HandBrake). No DVD,

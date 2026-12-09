@@ -230,6 +230,13 @@ AJUDA = r"""
   disco inteiro ou uma faixa, escreva o papel (composição, piano...) e os
   nomes. Vale na frente do MusicBrainz e fica guardado, um arquivo por
   disco, em ~/.local/share/rokuon/fichas/ - o começo de uma base própria.
+  Gravou e ficou sem dados ("Artista desconhecido")? "buscar por foto"
+  aparece no álbum: escolha a edição achada, corrija artista, álbum, ano,
+  títulos, artistas e compositores das faixas, e aplique. Coletânea: o
+  artista do álbum é "Vários" e cada faixa leva o seu. "dados à mão" abre a mesma tela para
+  escrever tudo (ou completar depois: fica em todo disco seu que não veio
+  do MusicBrainz). As tags, os nomes das faixas e a pasta mudam; o áudio
+  não.
   Enter numa faixa toca a partir dela; s toca só ela; + põe numa
   playlist. A faixa tocando fica num retângulo com scan de TV antiga.
 
@@ -295,9 +302,10 @@ AJUDA = r"""
       Fora do MusicBrainz? "buscar por foto": escolha (ou arraste para a
       janela) até 3 fotos da capa, contracapa, encarte ou do disco. Um
       modelo local (Ollama) lê o texto; as edições do MusicBrainz com as
-      mesmas durações entram na frente. Sem nenhuma, a ficha fica com o
-      que a foto mostra. "↗ MusicBrainz" associa o disco à edição no site:
-      da próxima vez ele é reconhecido sozinho.
+      mesmas durações entram na frente, depois os álbuns da Wikipédia com
+      a lista de faixas. Sem nenhum, a ficha fica com o que a foto mostra.
+      "↗ MusicBrainz" associa o disco à edição no site: da próxima vez ele
+      é reconhecido sozinho.
   DVD: [ ▶ ] assiste; [ ↓ gravar ] oferece ISO, MKV ou ISO + MKV.
        Clique na capa (ou Enter nela) para escolher uma imagem.
   Disco de dados (⊟): [ ↓ gravar ] faz a ISO, que vai para a Videoteca.
@@ -1207,6 +1215,23 @@ class PainelAlbum(Vertical):
         super().__init__(**kw)
         self.album, self.tam_capa = None, None
 
+    def on_resize(self):
+        self.call_after_refresh(self.arruma_acoes)
+
+    def arruma_acoes(self):
+        """Os botões do álbum em quantas colunas couberem; o que sobra desce para outra linha."""
+        acoes = self.query_one(".acoes")
+        larg = acoes.size.width
+        botoes = [b for b in acoes.query(Button) if b.display]
+        if not larg or not botoes:
+            return
+        tams = [cell_len(str(b.label)) + 4 for b in botoes]  # o texto, o padding e as pontas do botão
+        cols = len(botoes)
+        while cols > 1 and sum(max(tams[c::cols]) for c in range(cols)) + 2 * (cols - 1) > larg:
+            cols -= 1
+        if acoes.styles.grid_size_columns != cols:
+            acoes.styles.grid_size_columns = cols
+
     def compose(self) -> ComposeResult:
         with Container(classes="esq"):
             yield Capa(classes="capa")
@@ -1221,6 +1246,7 @@ class PainelAlbum(Vertical):
                     yield Button("+ playlist", classes="b_pl")
                     yield Button("remover", classes="b_remover")
                     yield Button("buscar por foto", classes="b_foto")
+                    yield Button("dados à mão", classes="b_manual")
                     yield Button("↗ MusicBrainz", classes="b_associar")
                     yield Button("cortar silêncio", classes="b_cortar")
         yield Divisor("capa", classes="div_capa")
@@ -1249,7 +1275,12 @@ class PainelAlbum(Vertical):
     @on(Button.Pressed, ".b_foto")
     def _foto(self, e):
         e.stop()
-        self.app.pede_fotos()
+        self.app.pede_fotos(self.album)
+
+    @on(Button.Pressed, ".b_manual")
+    def _manual(self, e):
+        e.stop()
+        self.app.dados_a_mao(self.album)
 
     @on(Button.Pressed, ".b_associar")
     def _associar(self, e):
@@ -1345,6 +1376,139 @@ class PainelVideo(Vertical):
                 with Horizontal(classes="acoes"):
                     yield Button("▶ assistir", variant="primary", id="b_tocar")
                     yield Button("remover", id="b_remover_video")
+
+
+ORIGEM_EDICAO = {"musicbrainz": "MusicBrainz", "wikipedia": "Wikipédia", "lida": "lido da foto", "manual": "à mão"}
+
+
+def sem_dados(alb):
+    """CD gravado sem achar o disco: o artista desconhecido ou só "Faixa N" nos títulos."""
+    return bool(alb) and alb.get("chave") != "cd" and bool(alb.get("gravado")) and not alb.get("vinil") and (
+        alb.get("artista") == "Artista desconhecido"
+        or all(re.fullmatch(r"Faixa \d+", f["titulo"]) for f in alb["faixas"]))
+
+
+def editavel(alb):
+    """CD gravado aqui cujos dados não vieram do MusicBrainz (foto, Wikipédia, à mão ou nenhum):
+    dá para escrever ou completar os dados à mão."""
+    return bool(alb) and alb.get("chave") != "cd" and bool(alb.get("gravado")) and not alb.get("vinil") \
+        and not alb.get("mbid")
+
+
+class DadosDaFoto(ModalScreen):
+    """Dados para um CD já gravado: as edições que a busca por foto achou, ou uma em branco para
+    escrever à mão. Tudo dá para corrigir (artista, álbum, ano, títulos e compositores) antes de
+    aplicar; as tags e os nomes mudam, o áudio fica igual."""
+    BINDINGS = [Binding("escape", "dismiss(None)", "voltar")]
+
+    def __init__(self, alb, edicoes):
+        super().__init__()
+        self.alb, self.edicoes = alb, edicoes
+        self.durs = [f["dur"] for f in sorted(alb["faixas"], key=lambda f: (f.get("disco", 1), f["n"]))]
+
+    def compose(self) -> ComposeResult:
+        opcoes = [(" ".join(f"{x['artista']} - {x['album']} {x.get('data', '')[:4]}".split())
+                   + f" · {ORIGEM_EDICAO.get(x.get('foto'), '')}", k) for k, x in enumerate(self.edicoes)]
+        with Vertical(id="caixa", classes="neutra editor"):
+            yield Static(f"{GRAVADO}[b]dados para {escape(self.alb['album'])}[/b]")
+            yield Static("as tags e os nomes dos arquivos mudam; o áudio fica igual. a pasta passa a ser "
+                         "artista/álbum (ano).", classes="nota")
+            sel = Select(opcoes, value=0, allow_blank=False, id="fd_edicao", classes="compacto")
+            sel.display = len(self.edicoes) > 1
+            yield sel
+            with Horizontal(classes="ed_linha"):
+                yield Input(placeholder="artista", id="fd_artista", classes="compacto")
+                yield Input(placeholder="álbum", id="fd_album", classes="compacto")
+                yield Input(placeholder="ano", id="fd_ano", classes="compacto", max_length=4)
+            yield Static(classes="nota", id="fd_origem")
+            with VerticalScroll(id="fd_faixas"):
+                for k, dur in enumerate(self.durs, 1):
+                    with Horizontal(classes="fd_faixa"):
+                        yield Static(f"{k:02d}", classes="fd_n")
+                        yield Input(placeholder=f"Faixa {k}", id=f"fd_t{k}", classes="compacto fd_titulo")
+                        yield Input(placeholder="artista", id=f"fd_a{k}", classes="compacto fd_art")
+                        yield Input(placeholder="compositores", id=f"fd_c{k}", classes="compacto fd_autor")
+                        yield Static(tempo(dur), classes="fd_dur")
+            with Horizontal(classes="botoes"):
+                yield Button("voltar", id="nao")
+                yield Button("aplicar", variant="primary", id="fd_aplicar")
+
+    def on_mount(self):
+        self.mostra(0)
+        self.query_one("#fd_artista").focus()
+
+    @on(Select.Changed, "#fd_edicao")
+    def _troca(self, e):
+        if isinstance(e.value, int):
+            self.mostra(e.value)
+
+    def mostra(self, k):
+        x = self.edicoes[k]
+        self.query_one("#fd_artista", Input).value = x["artista"]
+        self.query_one("#fd_album", Input).value = x["album"]
+        self.query_one("#fd_ano", Input).value = (x.get("data") or "")[:4]
+        dif = x.get("diferenca")
+        origem = self.query_one("#fd_origem", Static)
+        origem.update(" · ".join(filter(None, [
+            x.get("url") or (f"musicbrainz.org/release/{x['id']}" if x.get("id") else ""),
+            f"durações a ±{dif} s" if dif is not None else "",
+            "a ficha técnica vem do MusicBrainz" if x.get("id") else "",
+            "título vazio fica \"Faixa N\"; artista vazio, o do álbum" if x.get("foto") == "manual" else ""])))
+        faixas = {int(n): v for n, v in x["faixas"].items()}
+        autores = {int(n): v for n, v in (x.get("autores") or {}).items()}
+        for n in range(1, len(self.durs) + 1):
+            titulo, artista = (list(faixas.get(n) or []) + ["", ""])[:2]
+            self.query_one(f"#fd_t{n}", Input).value = "" if re.fullmatch(r"Faixa \d+", titulo) else titulo
+            self.query_one(f"#fd_a{n}", Input).value = "" if artista == x["artista"] else artista
+            self.query_one(f"#fd_c{n}", Input).value = autores.get(n, "")
+
+    @on(Input.Submitted, "#fd_artista, #fd_album, #fd_ano")
+    def _enter(self):
+        self.aplica()
+
+    @on(Input.Submitted, ".fd_titulo, .fd_art, .fd_autor")
+    def _proximo(self):
+        self.focus_next()
+
+    @on(Button.Pressed, "#fd_aplicar")
+    def aplica(self):
+        x = dict(self.edicoes[self.query_one("#fd_edicao", Select).value])
+        artista = self.query_one("#fd_artista", Input).value.strip()
+        album = self.query_one("#fd_album", Input).value.strip()
+        ano = self.query_one("#fd_ano", Input).value.strip()
+        if not artista or not album:
+            self.app.notify("escreva o artista e o álbum.", severity="warning")
+            return
+        if ano and not re.fullmatch(r"\d{4}", ano):
+            self.app.notify("o ano tem 4 dígitos.", severity="warning")
+            return
+        faixas, autores = {}, {}
+        for n in range(1, len(self.durs) + 1):
+            titulo = " ".join(self.query_one(f"#fd_t{n}", Input).value.split()) or f"Faixa {n}"
+            faixas[n] = (titulo, " ".join(self.query_one(f"#fd_a{n}", Input).value.split()))
+            autor = " ".join(self.query_one(f"#fd_c{n}", Input).value.split())
+            if autor:
+                autores[n] = autor
+        x.update(artista=artista, album=album, data=ano if (x.get("data") or "")[:4] != ano else x.get("data", ""),
+                 faixas=faixas, autores=autores)
+        self.dismiss(x)
+
+    @on(Button.Pressed, "#nao")
+    def _volta(self):
+        self.dismiss(None)
+
+
+def edicao_manual(alb):
+    """A edição para escrever à mão, já com o que o álbum tem (para completar depois)."""
+    fx = sorted(alb["faixas"], key=lambda f: (f.get("disco", 1), f["n"]))
+    artista = "" if alb["artista"] == "Artista desconhecido" else alb["artista"]
+    return {"id": None, "foto": "manual", "disco": 1, "discos": 1, "artista": artista,
+            "album": "" if re.fullmatch(r"CD \S+", alb["album"]) else alb["album"], "data": alb.get("ano", ""),
+            "selo": alb.get("selo", ""), "catalogo": alb.get("catalogo", ""),
+            "faixas": {k: (f["titulo"], "" if f.get("artista") in ("", artista, alb["artista"]) else f["artista"])
+                       for k, f in enumerate(fx, 1)},
+            "autores": {k: ", ".join(n for p, n in f.get("cred") or [] if p == "Composição")
+                        for k, f in enumerate(fx, 1) if any(p == "Composição" for p, _ in f.get("cred") or [])}}
 
 
 class Confirma(ModalScreen[bool]):
@@ -1708,13 +1872,25 @@ class Discos(App):
     .barra .t_barra { width: 7; color: $text-muted; text-align: right; }
     .barra Bar { width: 1fr; }
     #log { height: 4; }
-    Confirma, Pergunta, PedeNome, Ficha, EditaFicha, FotoCelular { align: center middle; }
+    Confirma, Pergunta, PedeNome, Ficha, EditaFicha, FotoCelular, DadosDaFoto { align: center middle; }
     #caixa.editor { width: 90; max-width: 95%; }
+    DadosDaFoto #caixa.editor { width: 110; }
     .editor .ed_linha { height: 1; margin-top: 1; }
     .editor #ed_papel { width: 2fr; margin-right: 2; }
     .editor #ed_nomes { width: 3fr; }
     .editor #ed_onde { margin-top: 1; }
     .editor #ed_lista { height: auto; max-height: 12; margin-top: 1; }
+    .editor #fd_edicao { margin-top: 1; }
+    .editor #fd_artista { width: 2fr; margin-right: 2; }
+    .editor #fd_album { width: 3fr; margin-right: 2; }
+    .editor #fd_ano { width: 8; }
+    .editor #fd_faixas { height: auto; max-height: 20; margin: 1 0; }
+    .fd_faixa { height: 1; }
+    .fd_faixa .fd_n { width: 4; color: $text-muted; }
+    .fd_faixa .fd_titulo { width: 3fr; margin-right: 1; }
+    .fd_faixa .fd_art { width: 2fr; margin-right: 1; }
+    .fd_faixa .fd_autor { width: 2fr; margin-right: 1; }
+    .fd_faixa .fd_dur { width: 6; color: $text-muted; text-align: right; }
     #caixa { width: 60; max-width: 90%; height: auto; padding: 1 2; background: $surface; border: thick $error; }
     #caixa.neutra { border: heavy $borda; }
     #caixa.celular { width: 62; }
@@ -1751,6 +1927,8 @@ class Discos(App):
     PainelAlbum { height: 1fr; }
     PainelAlbum > .esq { layout: horizontal; height: auto; }
     PainelAlbum .info { width: 1fr; height: auto; }
+    PainelAlbum .acoes { layout: grid; grid-size: 8; grid-columns: auto; grid-rows: 1; grid-gutter: 0 2; height: auto; }
+    PainelAlbum .acoes Button { margin-right: 0; }
     PainelAlbum .capa { width: 24; height: 12; margin-right: 2; }
     PainelAlbum > .faixas { height: 1fr; margin-top: 1; }
     PainelAlbum.largo { layout: horizontal; }
@@ -2803,7 +2981,7 @@ class Discos(App):
     def lista_edicoes(self):
         sel = self.w("#c_edicao")
         sel.set_options([(" ".join(f"{x['artista']} - {x['album']} {x['data']} {x.get('pais', '')}".split())
-                          + (" · lido da foto" if x.get("foto") == "lida" else ""), k)
+                          + (f" · {ORIGEM_EDICAO[x['foto']]}" if x.get("foto") in ("lida", "wikipedia") else ""), k)
                          for k, x in enumerate(self.edicoes)])
         sel.value = 0
         self.mostra_edicao(0)
@@ -2888,7 +3066,8 @@ class Discos(App):
 
     def leitor_chegou(self, modelo):
         self.leitor = modelo
-        self.botoes_foto(self.w("#painel_cd", PainelAlbum))
+        for p in ("#painel_cd", "#painel_bib"):
+            self.botoes_foto(self.w(p, PainelAlbum))
         self.atualiza_vinil()
 
     def botoes_foto(self, painel):
@@ -2897,13 +3076,21 @@ class Discos(App):
         alb = painel.album
         cd = bool(alb) and alb["chave"] == "cd"
         b = painel.query_one(".b_foto", Button)
-        b.display = cd and bool(self.leitor)
+        # e num CD já gravado que ficou sem dados (que também pode ser preenchido à mão)
+        sem = painel.id == "painel_bib" and sem_dados(alb)
+        b.display = (cd or sem) and bool(self.leitor)
+        painel.query_one(".b_manual").display = painel.id == "painel_bib" and editavel(alb)
         b.disabled = self.lendo_foto
         b.label = "lendo a foto…" if self.lendo_foto else "buscar por foto"
         painel.query_one(".b_associar").display = cd and alb.get("foto") == "musicbrainz" \
             and bool(self.toc and self.discid)
+        painel.call_after_refresh(painel.arruma_acoes)
 
-    def pede_fotos(self):
+    def pede_fotos(self, alb=None):
+        if alb and alb.get("chave") != "cd":  # um CD já gravado, sem dados
+            self.fotos_do_disco(f"fotos de {alb['album']}", "capa, contracapa, encarte ou o disco",
+                                lambda fotos: self.busca_foto_bib(alb, fotos))
+            return
         self.fotos_do_disco("fotos do CD", "capa, contracapa, encarte ou o disco", self.busca_foto)
 
     def fotos_do_disco(self, titulo, dica, recebeu):
@@ -2923,10 +3110,13 @@ class Discos(App):
             if caminhos:
                 self.notify("solte fotos em JPEG, PNG ou WebP.", severity="warning")
             return
+        bib = self.w("#painel_bib", PainelAlbum).album
         if isinstance(self.screen, FotoCelular):
             self.screen.dismiss(fotos)
         elif self.w("#paginas").current == "vinil":
             self.busca_foto_vinil(fotos)
+        elif self.w("#paginas").current == "albuns" and sem_dados(bib):
+            self.busca_foto_bib(bib, fotos)
         else:
             self.busca_foto(fotos)
 
@@ -2976,11 +3166,69 @@ class Discos(App):
         if ids:
             texto = "1 edição do MusicBrainz confere com o disco." if len(ids) == 1 else \
                 f"{len(ids)} edições do MusicBrainz conferem com o disco: escolha em CD → FLAC, na edição."
+        elif any(x.get("foto") == "wikipedia" for x in novas):
+            texto = "o MusicBrainz não tem este disco, mas a Wikipédia tem: escolha em CD → FLAC, na edição."
         else:
-            texto = "o MusicBrainz não tem este disco: a ficha ficou com o que a foto mostra."
+            texto = "o MusicBrainz e a Wikipédia não têm este disco: a ficha ficou com o que a foto mostra."
             if lido.get("faixas") and len(lido["faixas"]) != n:
                 texto += f" a foto mostra {len(lido['faixas'])} faixas e o CD tem {n}: os títulos ficaram de fora."
         self.notify(escape(texto), timeout=10)
+
+    def busca_foto_bib(self, alb, fotos):
+        """Fotos de um CD já gravado que ficou sem dados: o que se achar vai para os arquivos."""
+        if not fotos or self.lendo_foto:
+            return
+        if not self.leitor:
+            self.notify(f"a busca por foto precisa do Ollama rodando, com o modelo {disco.MODELO_VISAO}.",
+                        severity="warning")
+            return
+        if len(fotos) > disco.MAX_FOTOS:
+            self.notify(f"no máximo {disco.MAX_FOTOS} fotos: ficaram as primeiras.", severity="warning")
+            fotos = fotos[:disco.MAX_FOTOS]
+        self.lendo_foto = True
+        self.botoes_foto(self.w("#painel_bib", PainelAlbum))
+        self.notify("lendo a foto e procurando no MusicBrainz e na Wikipédia…")
+        self.le_fotos_bib(alb, fotos)
+
+    @work(thread=True, group="foto")
+    def le_fotos_bib(self, alb, fotos):
+        fx = sorted(alb["faixas"], key=lambda f: (f.get("disco", 1), f["n"]))
+        args = ["foto", *fotos, "--duracoes=" + ",".join(str(round(f["dur"], 2)) for f in fx)]
+        args += [f"--discid={alb['discid']}"] if alb.get("discid") else []
+        with self.trava_mb:
+            ev, erro = roda_json(*args)
+        self.call_from_thread(self.foto_bib_chegou, alb, ev, erro)
+
+    def foto_bib_chegou(self, alb, ev, erro):
+        self.lendo_foto = False
+        self.botoes_foto(self.w("#painel_bib", PainelAlbum))
+        if not ev:
+            self.notify(f"erro: {escape(erro)}", severity="error", timeout=10)
+            return
+        lido, n = ev.get("lido", {}), len(alb["faixas"])
+        if lido.get("faixas") and len(lido["faixas"]) != n:
+            self.notify(f"a foto mostra {len(lido['faixas'])} faixas e o CD tem {n}: os títulos lidos ficaram "
+                        "de fora.", severity="warning", timeout=10)
+
+        def aplica(x):
+            if x:
+                self.aplica_dados(alb, x)
+        self.push_screen(DadosDaFoto(alb, ev["edicoes"]), aplica)
+
+    def dados_a_mao(self, alb):
+        def aplica(x):
+            if x:
+                self.aplica_dados(alb, x)
+        self.push_screen(DadosDaFoto(alb, [edicao_manual(alb)]), aplica)
+
+    def aplica_dados(self, alb, x):
+        if self.ocupado():
+            return
+        pasta = alb["pasta"]
+        if self.fila and any((f.get("arq") or "").startswith(pasta + os.sep) for f in self.fila.faixas):
+            self.para_musica()  # os arquivos mudam de nome
+        self.inicia(f"dados de {x['album']}", ["retag", pasta, "--edicao-json", json.dumps(x, ensure_ascii=False),
+                                               "--raiz", str(self.musicas)])
 
     def associa_mb(self):
         alb = self.album_cd
@@ -3298,7 +3546,7 @@ class Discos(App):
     def mostra_album(self, painel, alb):
         painel.album = alb
         q = painel.query_one
-        for b in (".b_tocar", ".b_pl", ".b_ficha", ".b_remover", ".b_foto", ".b_associar"):
+        for b in (".b_tocar", ".b_pl", ".b_ficha", ".b_remover", ".b_foto", ".b_manual", ".b_associar"):
             q(b).display = bool(alb)
         # um vinil do catálogo: tirar o silêncio das pontas dos lados (os gravados antes do corte atual)
         q(".b_cortar").display = bool(alb) and bool(alb.get("vinil")) and painel.id == "painel_bib"
@@ -4998,8 +5246,9 @@ class Discos(App):
             disco.plat.notifica(self.nome_tarefa, texto)
         if self.args_tarefa[:1] == ["finaliza-vinil"] and d["ev"] == "fim":
             self.fim_vinil(d.get("caminho"))
-        if self.args_tarefa[:1] in (["rip-cd"], ["importa-musica"], ["finaliza-vinil"], ["recorta-lado"]):  # o álbum novo aparece em Álbuns
-            if self.args_tarefa[0] == "importa-musica" and d.get("caminho"):
+        if self.args_tarefa[:1] in (["rip-cd"], ["importa-musica"], ["finaliza-vinil"], ["recorta-lado"],
+                                    ["retag"]):  # o álbum novo aparece em Álbuns
+            if self.args_tarefa[0] in ("importa-musica", "retag") and d.get("caminho"):
                 self.importado = d["caminho"]
             self.le_biblioteca()
         if self.args_tarefa[:1] == ["iso"] and getattr(self, "depois_da_iso", None):
@@ -5354,7 +5603,7 @@ class Discos(App):
         self.vin["edicoes"] = ev["edicoes"]
         sel = self.w("#v_edicao", Select)
         sel.set_options([(" ".join(f"{x['artista']} - {x['album']} {x['data']} {x.get('pais', '')}".split())
-                          + (" · lido da foto" if x["foto"] == "lida" else ""), k)
+                          + (f" · {ORIGEM_EDICAO[x['foto']]}" if x.get("foto") in ("lida", "wikipedia") else ""), k)
                          for k, x in enumerate(self.vin["edicoes"])])
         self.w("#v_linha_edicao").display = True
         sel.value = 0

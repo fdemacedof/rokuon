@@ -466,6 +466,8 @@ def grava_faixa(Gst, fonte, destino, alb, n, total, ao_andar=None):
         poe(Gst.TAG_ARTIST, artista or alb["artista"])
         poe(Gst.TAG_ALBUM_ARTIST, alb["artista"])
         poe(Gst.TAG_ALBUM, alb["album"])
+        if (alb.get("autores") or {}).get(str(n), (alb.get("autores") or {}).get(n)):
+            poe(Gst.TAG_COMPOSER, alb["autores"].get(str(n)) or alb["autores"][n])
         poe(Gst.TAG_ENCODED_BY, "ROKUON")  # o catálogo marca com 主 o que foi gravado aqui
         # o flacenc não leva o TAG_ENCODED_BY para o FLAC: vai como comentário
         t.add_value(Gst.TagMergeMode.APPEND, Gst.TAG_EXTENDED_COMMENT, "ENCODED-BY=ROKUON")
@@ -564,6 +566,8 @@ def cmd_rip_cd(a):
     avisa(f"{alb['artista']} - {alb['album']}: {len(durs)} faixas, {mmss(sum(durs.values()))}")
     avisa(f"-> {pasta}")
     baixa_capa(alb, pasta)
+    if alb.get("capa_url") and not any((pasta / f"cover{e}").exists() for e in (".jpg", ".png")):
+        baixa_url(alb["capa_url"], pasta / "cover")  # a da Wikipédia
     capa_guardada(alb, discid, pasta)
 
     prog, feito, falhas = Progresso(sum(durs.values())), 0, []
@@ -1668,7 +1672,7 @@ Leia o texto impresso e extraia as informações. Copie nomes e títulos exatame
 - "gravadora": o selo ou a gravadora.
 - "catalogo": o número de catálogo impresso (na lombada, na contracapa ou no disco).
 - "codigo_barras": só os dígitos do código de barras (EAN ou UPC), sem espaços.
-- "faixas": as faixas na ordem, cada uma com o título (sem número nem duração) e o artista da faixa quando ele aparece ao lado do título (senão null). Lista vazia se as faixas não aparecem."""
+- "faixas": as faixas na ordem, cada uma com o título (sem número, duração, compositores nem códigos), o artista da faixa quando ele aparece ao lado do título (senão null) e a "autoria": os compositores ou autores impressos junto da faixa, muitas vezes entre parênteses (senão null). Lista vazia se as faixas não aparecem."""
 
 PROMPT_VINIL = PROMPT_FOTO.replace(
     "fotos de um CD de música: a capa, a contracapa, o encarte ou o próprio disco",
@@ -1683,8 +1687,8 @@ ESQUEMA_FOTO = {
     "properties": {**{k: _TEXTO for k in ("artista", "album", "ano", "gravadora", "catalogo", "codigo_barras")},
                    "faixas": {"type": "array", "items": {
                        "type": "object", "properties": {"titulo": {"type": "string"}, "artista": _TEXTO,
-                                                        "pos": _TEXTO},
-                       "required": ["titulo", "artista", "pos"]}}},
+                                                        "autoria": _TEXTO, "pos": _TEXTO},
+                       "required": ["titulo", "artista", "autoria", "pos"]}}},
     "required": ["artista", "album", "ano", "gravadora", "catalogo", "codigo_barras", "faixas"],
 }
 
@@ -1728,17 +1732,24 @@ def limpa_lido(d):
             lido["codigo_barras"] = dig
     if not re.fullmatch(r"(19|20)\d\d", lido.get("ano", "")):
         lido.pop("ano", None)
-    faixas, posicoes = [], []
+    faixas, posicoes, autores = [], [], []
+    vazio = lambda v: "" if v.casefold() in ("", "null", "none") else v
     for f in d.get("faixas") or []:
         if isinstance(f, dict):
-            titulo = re.sub(r"^\s*\d{1,2}\s*[.\-–)]?\s+|\s+\d{1,2}:\d\d\s*$", "", str(f.get("titulo") or "")).strip()
+            # número na frente; duração (3:58, 3'58") e o que vem depois dela (códigos ISRC) no fim
+            titulo = re.sub(r"^\s*\d{1,2}\s*[.\-–)]?\s+|\s*[-–]?\s*\d{1,2}\s*[:'’′]\s*\d\d[\x22”″]?(?:\s*[-–]?\s*[A-Z]{2}[A-Z0-9-]{5,})?\s*$", "",
+                            str(f.get("titulo") or "")).strip(" -–")
             if titulo:
-                artista = " ".join(str(f.get("artista") or "").split())
-                faixas.append((titulo, "" if artista.casefold() in ("", "null", "none") else artista))
+                artista = vazio(" ".join(str(f.get("artista") or "").split()).strip("() "))
+                autoria = vazio(" ".join(str(f.get("autoria") or "").split()).strip("() "))
+                if artista and autoria and (artista in autoria or autoria in artista):
+                    artista = ""  # o modelo às vezes repete os compositores como artista da faixa
+                faixas.append((titulo, artista))
+                autores.append(autoria)
                 # "Lado A - 1", "A-1", "a1" -> "A1" (só no vinil; no CD fica vazio)
                 m = re.fullmatch(r"(?:lado\s*)?([A-La-l])\s*[-.\s]?\s*(\d{1,2})", str(f.get("pos") or "").strip())
                 posicoes.append(f"{m[1].upper()}{int(m[2])}" if m else "")
-    lido["faixas"], lido["posicoes"] = faixas, posicoes
+    lido["faixas"], lido["posicoes"], lido["autores"] = faixas, posicoes, autores
     return lido
 
 
@@ -1821,12 +1832,175 @@ def confere_duracoes(rel, durs):
 def edicao_lida(lido, durs, discid):
     """A ficha feita só com o que a foto mostra, para quando o MusicBrainz não tem o disco. Os títulos
     só entram se a foto tem tantas faixas quanto o CD: senão não dá para saber qual é qual."""
-    faixas = {n: (f"Faixa {n}", "") for n in durs}
+    faixas, autores = {n: (f"Faixa {n}", "") for n in durs}, {}
     if len(lido["faixas"]) == len(durs):
         faixas = dict(zip(sorted(durs), lido["faixas"]))
+        autores = {n: a for n, a in zip(sorted(durs), lido.get("autores") or []) if a}
     return {"id": None, "artista": lido.get("artista") or "Artista desconhecido",
             "album": lido.get("album") or f"CD {(discid or '')[:8]}".strip(), "data": lido.get("ano", ""),
-            "pais": "", "disco": 1, "discos": 1, "faixas": faixas, "foto": "lida"}
+            "pais": "", "disco": 1, "discos": 1, "faixas": faixas, "autores": autores,
+            "selo": lido.get("gravadora", ""), "catalogo": lido.get("catalogo", ""), "foto": "lida"}
+
+
+AGENTE_WIKI = "rokuon/1.1 (https://github.com/fdemacedof/rokuon)"  # a Wikipédia pede um agente com contato
+FOLGA_WIKI = 8  # as durações da Wikipédia são arredondadas e às vezes de outra edição
+
+
+def pede_wiki(lingua, **params):
+    """GET na API da Wikipédia (pt ou en): o JSON, ou {} se não deu."""
+    url = f"https://{lingua}.wikipedia.org/w/api.php?" + urllib.parse.urlencode({"format": "json", **params})
+    try:
+        with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": AGENTE_WIKI}),
+                                    timeout=20) as r:
+            return json.load(r)
+    except (OSError, ValueError):
+        return {}
+
+
+def predefinicoes(texto, nomes):
+    """O miolo de cada {{Nome|...}} do wikitexto cujo nome está em `nomes` (minúsculas), na ordem."""
+    saida, i = [], 0
+    while True:
+        i = texto.find("{{", i)
+        if i < 0:
+            return saida
+        nome = re.match(r"\{\{\s*([^|}]+)", texto[i:])
+        if not nome or re.sub(r"<!--.*?-->", "", nome[1], flags=re.S).strip().casefold() not in nomes:
+            i += 2  # os de dentro de outro (a caixa de informações, por exemplo) também contam
+            continue
+        prof, j = 0, i
+        while j < len(texto):  # acha o }} que fecha este, pulando os de dentro
+            if texto.startswith("{{", j):
+                prof, j = prof + 1, j + 2
+            elif texto.startswith("}}", j):
+                prof, j = prof - 1, j + 2
+                if not prof:
+                    break
+            else:
+                j += 1
+        saida.append(texto[i + 2:j - 2])
+        i = j
+
+
+def parametros(miolo):
+    """'Nome|a=1|b=[[x|y]]' -> {'a': '1', 'b': '[[x|y]]'}: só as barras de fora de [[ ]] e {{ }}."""
+    partes, prof, ini, k = [], 0, 0, 0
+    while k < len(miolo):
+        if miolo.startswith(("{{", "[["), k):
+            prof, k = prof + 1, k + 2
+            continue
+        if miolo.startswith(("}}", "]]"), k):
+            prof, k = prof - 1, k + 2
+            continue
+        if miolo[k] == "|" and prof <= 0:
+            partes.append(miolo[ini:k])
+            ini = k + 1
+        k += 1
+    partes.append(miolo[ini:])
+    return {k.strip().casefold(): v.strip() for k, _, v in (x.partition("=") for x in partes[1:]) if _}
+
+
+def texto_wiki(v):
+    """Wikitexto -> texto: links, listas {{hlist|a|b}}, negrito, notas e comentários."""
+    v = re.sub(r"<ref[^>/]*/>|<ref.*?</ref>|<!--.*?-->", "", v, flags=re.S)
+    v = re.sub(r"\{\{\s*(?:hlist|flatlist|ubl|unbulleted list)\s*\|(.*?)\}\}",
+               lambda m: ", ".join(x.strip() for x in m[1].split("|") if x.strip()), v, flags=re.S | re.I)
+    v = re.sub(r"\[\[(?:[^\]|]*\|)?([^\]]*)\]\]", r"\1", v)
+    v = re.sub(r"\{\{.*?\}\}", "", v, flags=re.S)
+    v = re.sub(r"'*\s*[·•]\s*'*", ", ", v)
+    v = re.sub(r"<[^>]+>|'{2,}", "", v)
+    return re.sub(r"\s+,", ",", " ".join(v.split())).strip(' "“”,')
+
+
+def segundos(v):
+    m = re.fullmatch(r"(?:(\d+):)?(\d{1,2}):(\d\d)", v.strip())
+    return int(m[1] or 0) * 3600 + int(m[2]) * 60 + int(m[3]) if m else None
+
+
+def faixas_wiki(texto):
+    """As faixas das predefinições Tracklist (en) e Lista de faixas (pt), uma depois da outra
+    (lado A, lado B...): [(título, autores, segundos ou None, intérprete)]."""
+    faixas = []
+    for miolo in predefinicoes(texto, {"tracklist", "track listing", "lista de faixas"}):
+        p = parametros(miolo)
+        # a coluna extra, quando é a de quem canta ou toca (coletâneas): o artista da faixa
+        interprete = re.search(r"intérprete|interprete|performer|artist", p.get("coluna_extra") or
+                               p.get("extra_column") or "", re.I)
+        for n in range(1, 100):
+            titulo = texto_wiki(p.get(f"title{n}") or p.get(f"título{n}") or p.get(f"titulo{n}") or "")
+            if not titulo:
+                break
+            autores = [texto_wiki(p.get(f"{k}{n}") or "") for k in
+                       ("writer", "escritor", "autor", "compositor", "music", "música", "lyrics", "letra")]
+            autores = ", ".join(dict.fromkeys(a for a in autores if a))
+            faixas.append((titulo, autores, segundos(p.get(f"length{n}") or p.get(f"duração{n}") or ""),
+                           texto_wiki(p.get(f"extra{n}") or "") if interprete else ""))
+    return faixas
+
+
+def infobox_wiki(texto):
+    """Nome, artista e ano da caixa de informações do álbum."""
+    for miolo in predefinicoes(texto, {"infobox album", "info/álbum", "info/album", "infobox álbum"}):
+        p = parametros(miolo)
+        artista = texto_wiki(p.get("artist") or p.get("artista") or "")
+        ano = re.search(r"\b(?:19|20)\d\d\b", " ".join(p.get(k) or "" for k in
+                                                         ("released", "lançado", "lançamento", "gravado")))
+        return texto_wiki(p.get("name") or p.get("nome") or ""), artista, ano[0] if ano else ""
+    return "", "", ""
+
+
+def simples(t):
+    """Para comparar títulos: sem acentos, pontuação nem maiúsculas."""
+    import unicodedata
+    t = unicodedata.normalize("NFKD", t.casefold())
+    return " ".join(re.sub(r"[^\w\s]", " ", "".join(c for c in t if not unicodedata.combining(c))).split())
+
+
+def busca_wiki(lido, durs, limite=4):
+    """Edições montadas da Wikipédia (pt, depois en): páginas de álbum com o título lido na foto e
+    uma lista de faixas com o mesmo número de faixas do CD; com as durações, elas têm de conferir."""
+    album, artista = lido.get("album", ""), lido.get("artista", "")
+    if artista.casefold() in ("vários", "varios", "various"):
+        artista = ""
+    alvo, ns = [durs[k] for k in sorted(durs)], sorted(durs)
+    saida = []
+    for lingua in ("pt", "en"):
+        busca = pede_wiki(lingua, action="query", list="search", srlimit=limite,
+                          srsearch=" ".join(filter(None, [f'"{album}"', artista])))
+        for r in (busca.get("query") or {}).get("search", []):
+            titulo_pag = r["title"]
+            nome = simples(re.sub(r"\s*\(.*\)\s*$", "", titulo_pag))
+            if not nome or (nome not in simples(album) and simples(album) not in nome):
+                continue  # outra página que só cita o disco
+            pag = pede_wiki(lingua, action="parse", page=titulo_pag, prop="wikitext", redirects=1)
+            texto = ((pag.get("parse") or {}).get("wikitext") or {}).get("*", "")
+            faixas = faixas_wiki(texto)
+            if len(faixas) != len(alvo):
+                continue
+            difs = [abs(f[2] - s) for f, s in zip(faixas, alvo) if f[2]]
+            dif = sum(difs) / len(difs) if len(difs) >= len(alvo) / 2 else None
+            if dif is not None and dif > FOLGA_WIKI:
+                continue
+            nome_info, art, ano = infobox_wiki(texto)
+            titulo_pag = (pag.get("parse") or {}).get("title") or titulo_pag  # o de verdade, não o redirecionamento
+            img = pede_wiki(lingua, action="query", titles=titulo_pag, prop="pageimages", piprop="original",
+                            pilicense="any", redirects=1)  # capas de disco não são imagens livres
+            capa = next((x.get("original", {}).get("source") for x in
+                         ((img.get("query") or {}).get("pages") or {}).values()), None)
+            saida.append({
+                "id": None, "artista": art or lido.get("artista") or "Artista desconhecido",
+                "album": nome_info or re.sub(r"\s*\([^)]*(?:álbum|album|disco)[^)]*\)\s*$", "", titulo_pag, flags=re.I),
+                "data": ano or lido.get("ano", ""), "pais": "", "disco": 1, "discos": 1,
+                "faixas": {n: (f[0], f[3]) for n, f in zip(ns, faixas)},
+                "autores": {n: f[1] for n, f in zip(ns, faixas) if f[1]},
+                "selo": lido.get("gravadora", ""), "catalogo": lido.get("catalogo", ""),
+                "foto": "wikipedia", "diferenca": None if dif is None else round(dif, 1),
+                "url": f"https://{lingua}.wikipedia.org/wiki/" + urllib.parse.quote(titulo_pag.replace(" ", "_")),
+                "capa_url": capa.split("?")[0] if capa and re.search(r"\.(jpe?g|png)(\?|$)", capa, re.I) else None,
+            })
+        if saida:  # achou em português: não precisa do inglês
+            break
+    return saida
 
 
 def busca_por_foto(arqs, durs, discid):
@@ -1855,6 +2029,9 @@ def busca_por_foto(arqs, durs, discid):
         })
     # o código de barras primeiro; depois as durações mais parecidas; sem durações, por último
     edicoes.sort(key=lambda e: (not e["codigo"], e["diferenca"] is None, e["diferenca"] or 0))
+    if lido.get("album"):
+        avisa("procurando na Wikipédia...")
+        edicoes += busca_wiki(lido, durs)
     return lido, edicoes + [edicao_lida(lido, durs, discid)]
 
 
@@ -2135,14 +2312,158 @@ def cmd_foto(a):
     if JSON:
         evento("foto", lido=lido, edicoes=edicoes)
         return
-    print("na foto:", ", ".join(f"{k}: {v}" for k, v in lido.items() if k != "faixas") or "nada",
+    print("na foto:", ", ".join(f"{k}: {v}" for k, v in lido.items() if isinstance(v, str)) or "nada",
           f"({len(lido['faixas'])} faixas)" if lido["faixas"] else "")
     for e in edicoes:
         origem = "lido da foto" if e["foto"] == "lida" else \
-            f"musicbrainz.org/release/{e['id']}" + (f" (±{e['diferenca']} s)" if e["diferenca"] is not None else "")
+            (e.get("url") or f"musicbrainz.org/release/{e['id']}") + \
+            (f" (±{e['diferenca']} s)" if e.get("diferenca") is not None else "")
         print(f"\n{e['artista']} - {e['album']} {e['data']} {e['pais']}  [{origem}]")
         for n, (titulo, _) in sorted(e["faixas"].items()):
-            print(f"  {n:02d} {titulo}")
+            autor = (e.get("autores") or {}).get(n)
+            print(f"  {n:02d} {titulo}" + (f"  ({autor})" if autor else ""))
+
+
+# ---------- dados para um CD já gravado (achados depois, pela foto) ----------
+
+def blocos_flac(arq):
+    """([(tipo, bytes)] dos metadados, posição do áudio)."""
+    blocos = []
+    with open(arq, "rb") as f:
+        if f.read(4) != b"fLaC":
+            raise Erro(f"{Path(arq).name} não é FLAC.")
+        ultimo = False
+        while not ultimo:
+            cab = f.read(4)
+            if len(cab) < 4:
+                raise Erro(f"{Path(arq).name} está cortado.")
+            ultimo, tipo, n = cab[0] & 0x80, cab[0] & 0x7F, int.from_bytes(cab[1:], "big")
+            blocos.append((tipo, f.read(n)))
+        return blocos, f.tell()
+
+
+def comentarios(bloco):
+    """VORBIS_COMMENT -> (fornecedor, [(CHAVE, valor)]) com todos os valores, na ordem."""
+    t = int.from_bytes(bloco[:4], "little")
+    vendor, p = bloco[4:4 + t], 4 + t
+    qtd, p = int.from_bytes(bloco[p:p + 4], "little"), p + 4
+    saida = []
+    for _ in range(qtd):
+        t, p = int.from_bytes(bloco[p:p + 4], "little"), p + 4
+        k, _, v = bloco[p:p + t].decode("utf-8", "replace").partition("=")
+        saida.append((k.upper(), v))
+        p += t
+    return vendor, saida
+
+
+def troca_tags(arq, novas):
+    """Reescreve as tags do FLAC sem mexer no áudio: as chaves de `novas` ({CHAVE: valor ou None})
+    trocam de valor (None apaga), as outras ficam. Escreve ao lado e troca no fim."""
+    arq = Path(arq)
+    blocos, audio = blocos_flac(arq)
+    vendor, velhas = b"ROKUON", []
+    for tipo, d in blocos:
+        if tipo == 4:
+            vendor, velhas = comentarios(d)
+    tags = [(k, v) for k, v in velhas if k not in novas] + [(k, v) for k, v in novas.items() if v]
+    vc = len(vendor).to_bytes(4, "little") + vendor + len(tags).to_bytes(4, "little")
+    for k, v in tags:
+        x = f"{k}={v}".encode()
+        vc += len(x).to_bytes(4, "little") + x
+    # a STREAMINFO primeiro; as tags novas; os outros blocos (capa, índice); uma folga para a próxima vez
+    meta = [(t, d) for t, d in blocos if t not in (1, 4)]
+    meta = meta[:1] + [(4, vc)] + meta[1:] + [(1, bytes(4096))]
+    temp = arq.with_name("." + arq.name + ".part")
+    try:
+        with open(arq, "rb") as f, open(temp, "wb") as g:
+            g.write(b"fLaC")
+            for k, (t, d) in enumerate(meta):
+                g.write(bytes([t | (0x80 if k == len(meta) - 1 else 0)]) + len(d).to_bytes(3, "big") + d)
+            f.seek(audio)
+            shutil.copyfileobj(f, g, 1 << 20)
+        if abre_flac(temp)[1] != abre_flac(arq)[1] or temp.stat().st_size - arq.stat().st_size > 1 << 20:
+            raise Erro(f"{arq.name}: a cópia com as tags novas não saiu igual; nada mudou.")
+        os.replace(temp, arq)
+    finally:
+        temp.unlink(missing_ok=True)
+
+
+def baixa_url(url, base):
+    """Baixa a capa da Wikipédia para base.jpg ou base.png, conforme a imagem; devolve se conseguiu."""
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": AGENTE_WIKI})
+        with urllib.request.urlopen(req, timeout=30) as r:
+            dados = r.read(20_000_000)
+    except OSError:
+        return False
+    ext = ".png" if dados[:4] == b"\x89PNG" else ".jpg" if dados[:3] == b"\xff\xd8\xff" else None
+    if not ext:
+        return False
+    base.with_name(base.name + ext).write_bytes(dados)
+    return True
+
+
+def cmd_retag(a):
+    """Põe os dados de uma edição (a achada pela foto, no MusicBrainz, na Wikipédia ou só lida) num
+    álbum que já está na pasta de músicas: tags, nomes das faixas, pasta Artista/Álbum (ano) e capa.
+    O áudio não muda."""
+    pasta = Path(a.pasta).resolve()
+    arqs = [x for x in pasta.glob("*.flac") if not x.name.startswith(".")]
+    if not arqs:
+        raise Erro(f"nenhum FLAC em {pasta}.")
+    try:
+        alb = json.loads(a.edicao_json)
+        alb["faixas"] = {int(n): tuple(v) for n, v in alb["faixas"].items()}
+        autores = {int(n): v for n, v in (alb.get("autores") or {}).items()}
+        alb["artista"], alb["album"], alb.setdefault("data", "")
+    except (ValueError, KeyError, TypeError, AttributeError):
+        raise Erro("edição inválida.")
+    lidas = sorted(((numero((t := abre_flac(x)[0]).get("DISCNUMBER"), 1),
+                     numero(t.get("TRACKNUMBER"), numero(x.name, 0)), x) for x in arqs))
+    if len(lidas) != len(alb["faixas"]):
+        raise Erro(f"a edição tem {len(alb['faixas'])} faixas e a pasta, {len(lidas)}.")
+    raiz = Path(a.raiz or pasta_xdg("MUSIC")).resolve()
+    nome = nome_seguro(alb["album"]) + (f" ({alb['data'][:4]})" if alb["data"][:4] else "")
+    destino = raiz / nome_seguro(alb["artista"]) / nome
+    if destino != pasta and destino.exists():
+        raise Erro(f"já existe {destino}; nada mudou.")
+
+    total, discos = len(lidas), alb.get("discos") or 1
+    renomes = []
+    for (_, _, arq), (n, (titulo, artista)) in zip(lidas, sorted(alb["faixas"].items())):
+        troca_tags(arq, {
+            "TITLE": titulo, "ARTIST": artista or alb["artista"], "ALBUMARTIST": alb["artista"],
+            "ALBUM": alb["album"], "DATE": alb["data"][:4] or None,
+            "TRACKNUMBER": str(n), "TRACKTOTAL": str(total),
+            "DISCNUMBER": str(alb.get("disco") or 1), "DISCTOTAL": str(discos),
+            "COMPOSER": autores.get(n), "MUSICBRAINZ_ALBUMID": alb.get("id"),
+            "LABEL": alb.get("selo") or None, "CATALOGNUMBER": alb.get("catalogo") or None,
+            "ENCODED-BY": "ROKUON",  # continua com o 主
+        })
+        pre = f"{alb.get('disco') or 1}-" if discos > 1 else ""
+        renomes.append((arq, f"{pre}{n:02d} - {nome_seguro(titulo)}.flac"))
+        avisa(f"  {n:02d} {titulo}")
+    # em duas voltas, para um nome novo não esbarrar num antigo
+    temps = [(arq.rename(arq.with_name(f".{k}.retag")), novo) for k, (arq, novo) in enumerate(renomes)]
+    for temp, novo in temps:
+        temp.rename(pasta / novo)
+    if destino != pasta:
+        destino.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(pasta), str(destino))
+        try:  # a pasta do artista antigo ("Artista desconhecido"), se ficou vazia
+            if pasta.parent != raiz and not any(pasta.parent.iterdir()):
+                pasta.parent.rmdir()
+        except OSError:
+            pass
+    if not any((destino / f"cover{e}").exists() for e in (".jpg", ".png")):
+        if alb.get("id"):
+            baixa_capa_mb(alb["id"], destino / "cover.jpg")
+        elif alb.get("capa_url"):
+            baixa_url(alb["capa_url"], destino / "cover")
+        capa_guardada(alb, abre_flac(next(destino.glob("*.flac")))[0].get("MUSICBRAINZ_DISCID"), destino)
+    if alb.get("id"):
+        ficha(alb["id"], None, alb["album"])
+    termina(f"{alb['artista']} - {alb['album']}: {total} faixas com os dados novos.", destino)
 
 
 # ---------- motor: o tocador da interface ----------
@@ -2860,6 +3181,10 @@ def main():
     x.add_argument("--duracoes", help="segundos de cada faixa, separados por vírgula (padrão: lê o drive)")
     x.add_argument("--discid", help="disc ID do CD (padrão: lê o drive)")
     x.add_argument("--vinil", action="store_true", help="disco de vinil: capa, contracapa ou selo; sem o drive")
+    x = novo("retag", cmd_retag, "põe os dados de uma edição (da busca por foto) num CD já gravado")
+    x.add_argument("pasta", help="a pasta do álbum")
+    x.add_argument("--edicao-json", required=True, help="a edição em JSON, como sai do disco foto")
+    x.add_argument("--raiz", help="pasta de músicas (padrão: a do sistema)")
     novo("entradas", cmd_entradas, "lista as entradas de áudio (interfaces) para gravar vinil")
     x = novo("grava-vinil", cmd_grava_vinil, "mede o nível da entrada; com --saida, grava um lado até 'para' no stdin")
     x.add_argument("--entrada", required=True, help="id da entrada (veja disco entradas)")
