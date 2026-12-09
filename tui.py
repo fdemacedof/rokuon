@@ -2613,7 +2613,7 @@ class Discos(App):
             self.screen_stack[0].query_one(Header).display = False
         self.liga_mpris()
         self.set_interval(0.12, self.gira_vinil)
-        self.set_interval(0.08, self.anda_scan)
+        self.set_interval(0.08, self.anda_scan_timer)
         self.set_interval(0.08, self.anda_virada)
         self.set_interval(0.5, self.confere_medidor)
         try:  # título da aba do terminal (na janela própria, o GTK já cuida disso)
@@ -4230,6 +4230,13 @@ class Discos(App):
         for i in range(n):
             t.stylize(f"on {base.blend(brilho, max(0.0, 1 - abs(i - pos) / 9)).hex}", i, i + 1)
         return t
+
+    def anda_scan_timer(self):
+        # o timer pode disparar na saída, com os painéis já desmontados (visto no Textual 2.1)
+        try:
+            self.anda_scan()
+        except NoMatches:
+            pass
 
     def anda_scan(self, passo=1):
         """Move a faixa de luz nas linhas da faixa tocando que estão à vista."""
@@ -5858,8 +5865,8 @@ class Discos(App):
         tem = isinstance(self.w("#k_origem", Select).value, str)
         self.w("#b_mkv").disabled = not (menor and tem) or bool(self.proc)
         self.w("#k_aviso").update(
-            "converte só o título mais longo, com todos os áudios e legendas." if menor
-            else "aperte ler títulos para ver o que há no disco.")
+            tr("converte só o título mais longo, com todos os áudios e legendas.") if menor
+            else tr("aperte ler títulos para ver o que há no disco."))
 
     def origem_mkv(self):
         v = self.w("#k_origem", Select).value
@@ -5876,7 +5883,7 @@ class Discos(App):
         origem = self.origem_mkv()
         if origem is None or self.ocupado():
             return
-        self.w("#k_aviso").update("lendo os títulos... uma ISO leva segundos; o disco, até um minuto.")
+        self.w("#k_aviso").update(tr("lendo os títulos... uma ISO leva segundos; o disco, até um minuto."))
         self.w("#b_titulos").disabled = True
         self.busca_titulos(origem, self.w("#k_origem", Select).value)
 
@@ -5897,11 +5904,14 @@ class Discos(App):
         lista = self.w("#k_titulos")
         lista.clear_options()
         for n, t in tits.items():
-            idi = lambda xs: ", ".join(dict.fromkeys(IDIOMAS.get(x, x) for x in xs)) or "nenhuma"
-            extra = "  [green]filme[/]" if n == maior else ""
-            lista.add_option((f"{t['duracao']}  {gb(t['bytes'])}  áudio: {escape(idi(t['audio']))}  "
-                              f"legendas: {escape(idi(t['legendas']))}{extra}", int(n), n == maior))
-        self.w("#k_aviso").update(f"{len(tits)} título(s) com 10 minutos ou mais. O mais longo já vem marcado.")
+            # o MakeMKV dá os idiomas em inglês: em português, pelo IDIOMAS; nas outras línguas, como vêm
+            idi = lambda xs: ", ".join(dict.fromkeys(IDIOMAS.get(x, x) if idiomas.atual() == "pt" else x
+                                                     for x in xs)) or tr("nenhuma")
+            extra = "  [green]" + tr("filme") + "[/]" if n == maior else ""
+            lista.add_option((f"{t['duracao']}  {gb(t['bytes'])}  " + tr("áudio: {x}", x=escape(idi(t['audio'])))
+                              + "  " + tr("legendas: {x}", x=escape(idi(t['legendas']))) + extra, int(n), n == maior))
+        self.w("#k_aviso").update(trn("{n} título com 10 minutos ou mais. Já vem marcado.",
+                                      "{n} títulos com 10 minutos ou mais. O mais longo já vem marcado.", len(tits)))
         self.w("#b_mkv").disabled = bool(self.proc)
 
     @on(Button.Pressed, "#b_mkv")

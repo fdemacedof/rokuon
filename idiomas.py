@@ -61,6 +61,35 @@ def trn(um, varios, n, **kw):
 # ---------- o texto da interface ----------
 
 TEXTOS = {
+    # MakeMKV e Discogs (só no repo principal)
+    "Discogs": ("Discogs", "Discogs"),
+    "lendo a foto e procurando no MusicBrainz, no Discogs e na Wikipédia…":
+        ("reading the photo and searching MusicBrainz, Discogs and Wikipedia…",
+         "写真を読み取り、MusicBrainz・Discogs・Wikipedia を検索中…"),
+    "sem MKV sem perda": ("no lossless MKV", "ロスレス MKV は使えません"),
+    "sem MKV menor": ("no smaller MKV", "小さい MKV は使えません"),
+    "escolha pelo menos um título.": ("choose at least one title.", "タイトルを1つ以上選んでください。"),
+    "escolha a origem e leia os títulos.": ("choose the source and read the titles.", "ソースを選び、タイトルを読み込んでください。"),
+    "sem perda (MakeMKV)": ("lossless (MakeMKV)", "ロスレス (MakeMKV)"),
+    "menor, H.265 (HandBrake)": ("smaller, H.265 (HandBrake)", "小さく、H.265 (HandBrake)"),
+    "ler títulos": ("read titles", "タイトルを読む"),
+    "converte só o título mais longo, com todos os áudios e legendas.":
+        ("converts only the longest title, with all audio tracks and subtitles.",
+         "最も長いタイトルのみを変換します。音声と字幕はすべて含まれます。"),
+    "aperte ler títulos para ver o que há no disco.": ("press read titles to see what is on the disc.",
+                                                      "「タイトルを読む」を押すと、ディスクの内容が表示されます。"),
+    "lendo os títulos... uma ISO leva segundos; o disco, até um minuto.":
+        ("reading the titles... an ISO takes seconds; the disc, up to a minute.",
+         "タイトルを読み込み中... ISO なら数秒、ディスクなら最大1分かかります。"),
+    "nenhuma": ("none", "なし"),
+    "filme": ("movie", "本編"),
+    "áudio: {x}": ("audio: {x}", "音声: {x}"),
+    "legendas: {x}": ("subtitles: {x}", "字幕: {x}"),
+    "{n} título com 10 minutos ou mais. Já vem marcado.": ("{n} title of 10 minutes or more. It is already selected.",
+                                                          "10分以上のタイトルが{n}本あります。選択済みです。"),
+    "{n} títulos com 10 minutos ou mais. O mais longo já vem marcado.":
+        ("{n} titles of 10 minutes or more. The longest is already selected.",
+         "10分以上のタイトルが{n}本あります。最も長いものは選択済みです。"),
     # menu
     "reproduzir": ("play", "再生"),
     "disco no drive": ("disc in drive", "ドライブのディスク"),
@@ -537,6 +566,15 @@ TEXTOS = {
 # ---------- as frases do backend (disco): {nome} é um dado no meio da frase ----------
 
 MENSAGENS = {
+    # MakeMKV e Discogs (só no repo principal)
+    "Lendo os títulos...": ("reading the titles...", "タイトルを読み込み中..."),
+    "{a} título(s) convertido(s).": ("{a} title(s) converted.", "{a}本のタイトルを変換しました。"),
+    "procurando no Discogs...": ("searching Discogs...", "Discogs を検索中..."),
+    "o MakeMKV não achou títulos. {a}": ("MakeMKV found no titles. {a}", "MakeMKV がタイトルを見つけられませんでした。{a}"),
+    "falta o MakeMKV: {a}": ("MakeMKV is missing: {a}", "MakeMKV がありません: {a}"),
+    "  {a}: ok, {b} GB": ("  {a}: ok, {b} GB", "  {a}: OK、{b} GB"),
+    "  {a}: já existe, pulado": ("  {a}: already exists, skipped", "  {a}: 既にあるのでスキップ"),
+    "o título {a} não saiu inteiro. {b}": ("title {a} did not come out whole. {b}", "タイトル {a} が完全に出力されませんでした。{b}"),
     "Sem acesso ao MusicBrainz ({a}); sigo sem os dados.": ("no access to MusicBrainz ({a}); continuing without the data.", "MusicBrainz にアクセスできません ({a})。データなしで続行します。"),
     "Disco não encontrado no MusicBrainz.": ("disc not found on MusicBrainz.", "MusicBrainz でディスクが見つかりません。"),
     "{a} - {b}: {c} faixas, {d}": ("{a} - {b}: {c} tracks, {d}", "{a} - {b}: {c}曲、{d}"),
@@ -928,8 +966,9 @@ MANUAL = {"en": _ARTE + r"""                                 plays · records ·
   scratched areas, returns to them at the end and resumes if stopped (slower).
 
   --- DVD → MKV ---
-  Recompresses the main movie to H.265 (HandBrake), with all audio tracks and
-  subtitles.
+  Lossless (MakeMKV): keeps video, audio tracks, subtitles and chapters of
+  the selected titles; read the titles first. Smaller (HandBrake): recompresses
+  only the main movie to H.265.
 
   --- The task panel ---
       Ripping 11 tracks  03 Tiruliruli                              3/11
@@ -984,8 +1023,12 @@ MANUAL = {"en": _ARTE + r"""                                 plays · records ·
   Tools → Programs shows what's missing (⚠). To install:
 
     VLC         sudo apt install vlc
+    MakeMKV     flatpak install --user flathub com.makemkv.MakeMKV
     HandBrake   sudo apt install handbrake-cli
     ddrescue    sudo apt install gddrescue
+
+  Commercial DVDs are usually encrypted (CSS). To play them:
+    sudo apt install libdvd-pkg
 
 ==============================================================================
   [10] WHICH FORMAT TO CHOOSE?
@@ -993,8 +1036,8 @@ MANUAL = {"en": _ARTE + r"""                                 plays · records ·
 
   FLAC           lossless CD audio. About 250 to 350 MB per disc.
   ISO            exact copy of the disc, with menus and extras. 4 to 8 GB.
-  MKV            the main movie recompressed to H.265. Much smaller than the
-                 ISO; takes a while and loses a little.
+  lossless MKV   only the chosen titles, not recompressed. Fast.
+  smaller MKV    recompressed to H.265. Takes longer, loses a little.
 
   TIP: for a DVD, make the ISO first and convert from it (or use
   "↓ rip → ISO + MKV"): the drive reads the disc only once.
@@ -1184,7 +1227,9 @@ MANUAL = {"en": _ARTE + r"""                                 plays · records ·
   を飛ばし、最後に再試行し、中断しても再開できます(低速)。
 
   --- DVD → MKV ---
-  本編を H.265 に再圧縮します(HandBrake)。音声と字幕はすべて含まれます。
+  ロスレス(MakeMKV): 選んだタイトルの映像・音声・字幕・チャプターをそのまま
+  残します。先にタイトルを読み込んでください。小さく(HandBrake): 本編だけを
+  H.265 に再圧縮します。
 
   --- タスクパネル ---
       11曲を取り込み中  03 Tiruliruli                              3/11
@@ -1242,8 +1287,12 @@ MANUAL = {"en": _ARTE + r"""                                 plays · records ·
   ツール → プログラム に足りないものが表示されます(⚠)。インストール方法:
 
     VLC         sudo apt install vlc
+    MakeMKV     flatpak install --user flathub com.makemkv.MakeMKV
     HandBrake   sudo apt install handbrake-cli
     ddrescue    sudo apt install gddrescue
+
+  市販の DVD はたいてい暗号化(CSS)されています。再生するには:
+    sudo apt install libdvd-pkg
 
 ==============================================================================
   [10] どの形式を選ぶか
@@ -1251,8 +1300,8 @@ MANUAL = {"en": _ARTE + r"""                                 plays · records ·
 
   FLAC           CD の音声を無劣化で保存。1枚あたり約 250〜350 MB。
   ISO            メニューや特典を含むディスクの完全なコピー。4〜8 GB。
-  MKV            本編を H.265 に再圧縮。ISO よりかなり小さくなりますが、時間
-                 がかかり、画質は少し落ちます。
+  ロスレス MKV   選んだタイトルだけを再圧縮せずに保存。速い。
+  小さい MKV     H.265 に再圧縮。時間がかかり、画質は少し落ちます。
 
   ヒント: DVD はまず ISO を作成し、そこから変換してください(または
   「↓ 取り込み → ISO + MKV」)。ドライブがディスクを読むのは1回で済みます。
