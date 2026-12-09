@@ -5282,7 +5282,11 @@ class Discos(App):
         antes = self.cfg.get("vinil_entrada")
         sel.set_options([(e["nome"], e["id"]) for e in lista])
         if lista:
-            sel.value = antes if any(e["id"] == antes for e in lista) else lista[0]["id"]
+            # a escolhida não está ligada: usa outra (de preferência uma interface de 24 bits) sem
+            # esquecer a escolha, que volta quando ela for ligada de novo
+            achou = any(e["id"] == antes for e in lista)
+            self.vin["provisoria"] = not achou and bool(antes)
+            sel.value = antes if achou else max(lista, key=lambda e: max(e["bits"]))["id"]
 
     @on(Select.Changed, "#v_entrada")
     def troca_entrada(self, e):
@@ -5296,8 +5300,11 @@ class Discos(App):
         antes = self.cfg.get("vinil_qualidade", "24-96")
         if opcoes:
             sel.value = antes if any(k == antes for _, k in opcoes) else opcoes[0][1]
-        self.cfg["vinil_entrada"] = ent["id"]
-        grava_config(self.cfg)
+        if self.vin.pop("provisoria", False):
+            self.notify(f"a entrada escolhida não está ligada: usando {escape(ent['nome'])}.", severity="warning")
+        else:
+            self.cfg["vinil_entrada"] = ent["id"]
+            grava_config(self.cfg)
         self.reinicia_medidor()
 
     @on(Select.Changed, "#v_qualidade")
@@ -5330,6 +5337,7 @@ class Discos(App):
             self.vin["lendo"] = True
             self.le_entradas()
         quer = (self.w("#paginas").current == "vinil" and not self.np_aberto and not self.gravando
+                and not self.vin.get("falhou")  # depois de um erro, só religa quando algo mudar
                 and self.entrada_vinil() is not None and isinstance(self.w("#v_qualidade", Select).value, str))
         cap = self.captura
         ligado = cap is not None and cap.poll() is None
@@ -5340,6 +5348,7 @@ class Discos(App):
 
     def reinicia_medidor(self):
         self.vin_teste, self.vin_picos = None, []
+        self.vin.pop("falhou", None)  # entrada ou qualidade nova: o medidor tenta de novo
         cap = self.captura
         if cap and cap.poll() is None and not self.gravando:
             self.para_captura(cap)  # o confere_medidor liga de novo com as opções novas
@@ -5401,6 +5410,8 @@ class Discos(App):
             self.gravando = None
             self.proximo_lado()
         elif d.get("ev") == "erro":
+            if proc is not self.proc_grav:
+                self.vin["falhou"] = True
             self.notify(f"erro: {escape(minuscula(d.get('texto', '')))}", severity="error", timeout=10)
 
     def captura_parou(self, proc):
@@ -5476,6 +5487,8 @@ class Discos(App):
     @on(Button.Pressed, "#v_zera")
     def zera_teste(self):
         self.vin_teste, self.vin_picos = None, []
+        if self.vin.pop("falhou", None):  # o medidor tinha parado num erro: tenta de novo
+            self.confere_medidor()
         if self.vin_nivel:
             self.mostra_medidor()
 

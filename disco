@@ -1168,15 +1168,43 @@ def lacunas_vinil(rms, ini, fim, passo=PASSO_NIVEL):
     return lacunas
 
 
-def marcas_vinil(faixas, dur, lacunas):
+def quedas_nivel(rms, n, dur, passo=PASSO_NIVEL, longe=30):
+    """Sem as durações da ficha: os n pontos onde o volume mais cai (medianas de 1 s), a pelo menos
+    `longe` s um do outro e das pontas do lado. Pega também as trocas sem silêncio, em que a
+    música seguinte entra logo (só um respiro curto), e não confunde o fim do lado, que vai
+    baixando até a agulha subir, com uma música nova."""
+    janela = int(1 / passo)
+    med = [sorted(rms[k:k + janela])[janela // 2] for k in range(max(len(rms) - janela + 1, 0))]
+    centro = janela // 2 * passo
+    escolhidos = []
+    for v, k in sorted((v, k) for k, v in enumerate(med)):
+        t = k * passo + centro
+        if longe <= t <= dur - longe and all(abs(t - x) >= longe for x in escolhidos):
+            escolhidos.append(t)
+            if len(escolhidos) == n:
+                break
+    return sorted(escolhidos)
+
+
+def marcas_vinil(faixas, dur, lacunas, rms=None, passo=PASSO_NIVEL):
     """Onde começa cada música do lado: pelas durações da ficha (ajustadas à duração gravada,
     que muda com a rotação do toca-discos), cada uma puxada para o silêncio mais perto; sem
-    durações, pelos silêncios mais fundos. faixas: [{pos, titulo, artista, dur}]."""
+    durações, pelas quedas de volume mais fundas (com `rms`, o nível do lado a partir do
+    começo) ou pelos silêncios mais fundos. faixas: [{pos, titulo, artista, dur}]."""
     if not faixas:
         return []
     n = len(faixas)
     # a agulha descendo e o sulco final não separam músicas
     lacunas = [(c, f) for c, f in lacunas if 5 < c < dur - 5]
+    # uma pausa entre músicas costuma ser medida em pedaços (o chiado sobe e desce no sulco): os
+    # pedaços a menos de 10 s um do outro são uma pausa só, no ponto mais fundo
+    grupos = []
+    for c, f in sorted(lacunas):
+        if grupos and c - grupos[-1][-1][0] < 10:
+            grupos[-1].append((c, f))
+        else:
+            grupos.append([(c, f)])
+    lacunas = [max(g, key=lambda x: x[1]) for g in grupos]
     total = sum(f.get("dur") or 0 for f in faixas)
     if all(f.get("dur") for f in faixas) and 0.8 < dur / total < 1.25:  # a ficha bate com o lado gravado
         escala = dur / total
@@ -1188,6 +1216,10 @@ def marcas_vinil(faixas, dur, lacunas):
         for e in esperados:
             perto = [c for c, _ in lacunas if abs(c - e) <= 15 and c > inicios[-1] + 5]
             inicios.append(min(perto, key=lambda c: abs(c - e)) if perto else e)
+    elif rms and n > 1 and len(quedas := quedas_nivel(rms, n - 1, dur, passo)) == n - 1:
+        # cada queda vai para o fim do silêncio dela, se há um ali (a música seguinte começa nele)
+        inicios = [0.0] + [min((c for c, _ in lacunas if abs(c - q) <= 6), key=lambda c: abs(c - q), default=q)
+                           for q in quedas]
     else:
         fundas = sorted(sorted(lacunas, key=lambda x: -x[1])[:n - 1])
         if len(fundas) == n - 1:
@@ -1340,7 +1372,8 @@ def cmd_finaliza_vinil(a):
         ini, fim = corte_vinil(niv["rms"], niv["passo"]) if d.get("cortar", True) else (0, dur)
         fim = min(fim, dur)
         marcas = marcas_vinil(lado.get("faixas") or [], fim - ini,
-                              [(c - ini, f) for c, f in lacunas_vinil(niv["rms"], ini, fim, niv["passo"])])
+                              [(c - ini, f) for c, f in lacunas_vinil(niv["rms"], ini, fim, niv["passo"])],
+                              niv["rms"][int(ini / niv["passo"]):int(fim / niv["passo"])], niv["passo"])
         planos.append((k, lado, ini, fim, marcas))
         total += fim - ini
     prog, feito = Progresso(total), 0.0

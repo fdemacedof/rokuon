@@ -1,14 +1,15 @@
 # 録音 ROKUON
 
-Uma aplicação de visual minimalista e retrô para **ler, gravar e catalogar CDs e DVDs**
+Uma aplicação de visual minimalista e retrô para **ler, gravar e catalogar CDs, vinis e DVDs**
 no Linux. *Rokuon* (録音) quer dizer "gravação".
 
 ![Abertura do ROKUON](docs/abertura.png)
 
-Põe o disco no drive e o ROKUON toca, grava em arquivo e organiza a sua coleção, com
-capa, ano e ficha técnica de cada álbum. A interface é toda em texto, com cara de
-terminal antigo: fonte de fósforo (Glass TTY VT220), linhas de varredura de CRT e
-temas de cores. Abre numa janela própria em que as capas aparecem em imagem de verdade.
+Põe o disco no drive, ou a agulha no vinil, e o ROKUON toca, grava em arquivo e organiza
+a sua coleção, com capa, ano e ficha técnica de cada álbum. A interface é toda em texto,
+com cara de terminal antigo: fonte de fósforo (Glass TTY VT220), linhas de varredura de
+CRT e temas de cores. Abre numa janela própria em que as capas aparecem em imagem de
+verdade.
 
 ![O catálogo: um cartão por disco, a capa, os dados e as faixas](docs/catalogo.png)
 
@@ -19,6 +20,10 @@ temas de cores. Abre numa janela própria em que as capas aparecem em imagem de 
 - O player ocupa a tela com a capa grande, um visor de videocassete
   (`▶ 再生  07  01:07 / 04:05`), as teclas `[ ◀◀ ] [ ▶ ] [ ▮▮ ] [ ■ ] [ ▶▶ ]`, os
   créditos da faixa, as barras do áudio (ou o disco do ROKUON girando) e a fila.
+- **Vinil** toca como vinil: um arquivo por lado, com as músicas do lado numa lista à
+  esquerda (a atual marcada pelo tempo; um clique pula para ela) e o disco grande girando
+  com a capa no selo. No fim do lado, o disco aparece virando e espera o play, como na
+  vitrola.
 - DVDs, ISOs e MKVs abrem no VLC.
 
 ![O player](docs/player.png)
@@ -35,6 +40,22 @@ temas de cores. Abre numa janela própria em que as capas aparecem em imagem de 
   (artista, álbum, ano e, em cada faixa, título, artista e compositores; numa coletânea, o
   artista do álbum é "Vários"), e as tags, os nomes e a pasta mudam, sem
   mexer no áudio. Sem foto que sirva, `dados à mão` abre a mesma tela em branco.
+- **Vinil → FLAC**: com uma interface de áudio USB ligada ao toca-discos (em ferramentas).
+  - **Antes de gravar**, o medidor de nível mostra cada canal ao vivo, com a faixa
+    amarela perto de 0 dB e o aviso de clipe, e um teste de nível sem gravar ajuda a
+    acertar o ganho.
+  - **A gravação** começa quando a agulha toca o disco. As pausas entre as músicas não
+    param nada: ela para no "parar" ou sozinha, 5 s depois do tempo máximo de um lado de
+    LP (30 min).
+  - **Os dados** vêm da busca por foto da capa, da contracapa ou do selo.
+  - **Ao concluir**, os lados viram `Lado A.flac`, `Lado B.flac`… (C, D… num álbum duplo),
+    em 24 bits até 192 kHz. O silêncio antes da agulha e o sulco final são cortados.
+  - **As músicas** não são divididas em arquivos, para não quebrar o lado: entram como
+    marcas de tempo (um CUESHEET embutido no FLAC, que outros tocadores também leem). As
+    marcas saem das durações da ficha, das pausas entre as músicas ou das quedas de
+    volume.
+  - **Depois**, "cortar silêncio" refaz o corte de um lado já gravado, e regravar um lado
+    só troca a versão anterior no fim (a antiga vai para a lixeira).
 - **Disco → ISO**: cópia exata de DVD ou disco de dados; "ignorar falhas" lê
   discos riscados com o ddrescue.
 - **DVD → MKV**: sem perda (MakeMKV) ou recomprimido em H.265 (HandBrake). No DVD,
