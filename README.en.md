@@ -38,9 +38,11 @@ images.
 
 ### Rip
 - **CD → FLAC**: lossless audio, with tags and cover from MusicBrainz.
-- **Search by photo**: a CD that isn't on MusicBrainz? Pick, or drag onto the window, up
-  to 3 photos of the front cover, back cover, booklet or the disc itself. A local vision
-  model (Ollama) reads the text and the songwriters. MusicBrainz releases whose track
+- **Search by name or photo**: a CD that isn't on MusicBrainz? Type the album (and, if you
+  like, the artist and the barcode or catalog number), or pick, or drag onto the window, up
+  to 3 photos of the front cover, back cover, booklet or the disc itself. By name, the
+  answer comes in seconds; by photo, a local vision model (Ollama) reads the text and the
+  songwriters. MusicBrainz releases whose track
   lengths match the CD come first, then Wikipedia albums (Portuguese and English) with a
   track listing; if there are none, the data is what the photo shows. `↗ MusicBrainz`
   opens the site to attach the disc to the release, so next time it is recognized on its
@@ -56,8 +58,8 @@ images.
   - **Recording** starts when the needle touches the record. The gaps between songs
     don't stop anything: it stops when you press stop, or by itself 5 s after the longest
     an LP side can be (30 min).
-  - **The data** comes from a photo search of the front cover, back cover or label, on
-    MusicBrainz, Discogs and Wikipedia. Each one fills in what the others lack: the year,
+  - **The data** comes from a search by name or by photo of the front cover, back cover
+    or label, on MusicBrainz, Discogs and Wikipedia. Each one fills in what the others lack: the year,
     the songs on each side, the cover and the credits (for the whole record, for each
     side and for each song).
   - **When you finish**, the sides become `Lado A.flac`, `Lado B.flac`… (C, D… on a
@@ -166,7 +168,7 @@ flatpak install --user flathub com.makemkv.MakeMKV
 Commercial DVDs are usually encrypted (CSS): to play them, also install `libdvd-pkg`.
 
 Search by photo needs [Ollama](https://ollama.com) running on the computer, with a vision
-model (the button only shows up when it's available):
+model (without it, you can still search by name):
 
 ```sh
 ollama pull qwen3-vl:4b-instruct

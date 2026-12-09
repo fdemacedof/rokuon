@@ -61,6 +61,32 @@ def trn(um, varios, n, **kw):
 # ---------- o texto da interface ----------
 
 TEXTOS = {
+    # busca pelo nome
+    "digitado": ("typed", "入力"),
+    "buscando…": ("searching…", "検索中…"),
+    "buscar por nome ou foto": ("search by name or photo", "名前か写真で検索"),
+    "buscar o CD": ("search for the CD", "CD を検索"),
+    "buscar o vinil": ("search for the record", "レコードを検索"),
+    "buscar {x}": ("search for {x}", "{x} を検索"),
+    "digite o álbum, o artista ou o código.": ("type the album, the artist or the code.", "アルバム、アーティスト、またはコードを入力してください。"),
+    "procurando no MusicBrainz e na Wikipédia…": ("searching MusicBrainz and Wikipedia…", "MusicBrainz と Wikipedia を検索中…"),
+    "procurando no MusicBrainz, no Discogs e na Wikipédia…": ("searching MusicBrainz, Discogs and Wikipedia…",
+                                                              "MusicBrainz・Discogs・Wikipedia を検索中…"),
+    "pelo nome, como está na capa. o código de barras ou o nº de catálogo acha a edição exata, quando o MusicBrainz tem.":
+        ("by name, as on the cover. the barcode or catalog number finds the exact edition, when MusicBrainz has it.",
+         "ジャケットに書かれている名前で。バーコードかカタログ番号があれば、MusicBrainz に登録されている場合、正確な版が見つかります。"),
+    "ou pela foto: aponte a câmera do celular para o código, as fotos chegam aqui.":
+        ("or by photo: point your phone's camera at the code, and the photos arrive here.",
+         "または写真で: スマートフォンのカメラをコードに向けると、写真がここに届きます。"),
+    "o MusicBrainz e a Wikipédia não acharam este disco: a ficha ficou com o que você digitou. tente outro nome, só o álbum ou a foto.":
+        ("MusicBrainz and Wikipedia didn't find this disc: the record has what you typed. try another name, just the album, or the photo.",
+         "MusicBrainz と Wikipedia でこのディスクは見つかりませんでした。入力した内容で登録しました。別の名前、アルバム名だけ、または写真で試してください。"),
+    "nenhuma edição achada: a ficha ficou com o que você digitou.": ("no edition found: the record has what you typed.",
+                                                                     "版が見つかりませんでした。入力した内容で登録しました。"),
+    "artista (opcional)": ("artist (optional)", "アーティスト(任意)"),
+    "código de barras ou nº de catálogo (opcional)": ("barcode or catalog number (optional)", "バーコードまたはカタログ番号(任意)"),
+    "buscar pelo nome": ("search by name", "名前で検索"),
+    "✓ buscar pelas fotos": ("✓ search by photos", "✓ 写真で検索"),
     # MakeMKV e Discogs (só no repo principal)
     "Discogs": ("Discogs", "Discogs"),
     "lendo a foto e procurando no MusicBrainz, no Discogs e na Wikipédia…":
@@ -224,7 +250,6 @@ TEXTOS = {
          "スマートフォンのカメラでコードを読み取ると、写真がここに届きます。"),
     "abrindo…": ("opening…", "開いています…"),
     "aguardando fotos…": ("waiting for photos…", "写真を待っています…"),
-    "✓ buscar": ("✓ search", "✓ 検索"),
     "▦ ou escolha arquivos do computador": ("▦ or choose files from the computer", "▦ またはパソコンのファイルを選択"),
     "[dim]instale o qrencode para ver o código (sudo apt install qrencode)[/]":
         ("[dim]install qrencode to see the code (sudo apt install qrencode)[/]",
@@ -566,6 +591,8 @@ TEXTOS = {
 # ---------- as frases do backend (disco): {nome} é um dado no meio da frase ----------
 
 MENSAGENS = {
+    "dê as fotos ou o nome do disco (--album, --artista ou --codigo).": ("give the photos or the disc's name (--album, --artista or --codigo).",
+                                                                         "写真かディスクの名前を指定してください (--album、--artista、--codigo)。"),
     # MakeMKV e Discogs (só no repo principal)
     "Lendo os títulos...": ("reading the titles...", "タイトルを読み込み中..."),
     "{a} título(s) convertido(s).": ("{a} title(s) converted.", "{a}本のタイトルを変換しました。"),

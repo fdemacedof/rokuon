@@ -2108,6 +2108,11 @@ def busca_por_foto(arqs, durs, discid):
     lido = le_fotos(arqs)
     if not any(lido.get(k) for k in ("album", "artista", "codigo_barras", "catalogo")) and not lido["faixas"]:
         raise Erro("não deu para ler nada na foto. Tente uma foto mais nítida da capa ou da contracapa.")
+    return busca_cd(lido, durs, discid)
+
+
+def busca_cd(lido, durs, discid):
+    """O CD pelo que se leu na foto ou se digitou: (lido, edições), como a busca_por_foto."""
     avisa("procurando no MusicBrainz...")
     edicoes = []
     for pontos, mbid in candidatos_mb(lido, len(durs))[:6]:
@@ -2178,6 +2183,11 @@ def busca_vinil_por_foto(arqs):
     lido = le_fotos(arqs, PROMPT_VINIL)
     if not any(lido.get(k) for k in ("album", "artista", "codigo_barras", "catalogo")) and not lido["faixas"]:
         raise Erro("não deu para ler nada na foto. Tente uma foto mais nítida da capa ou do selo.")
+    return busca_vinil(lido)
+
+
+def busca_vinil(lido):
+    """O vinil pelo que se leu na foto ou se digitou: (lido, edições), como a busca_vinil_por_foto."""
     avisa("procurando no MusicBrainz...")
     limpa = lambda x: x.replace('"', " ").replace("\\", " ")
     buscas = []
@@ -2778,19 +2788,43 @@ def cmd_leitor(a):
               f"busca por foto indisponível: falta o Ollama rodando com {MODELO_VISAO}")
 
 
+def lido_digitado(artista="", album="", codigo=""):
+    """O que se digitou no lugar da foto, no formato do que se lê nela. O código é o de barras
+    (EAN/UPC, só dígitos) ou, se não for, o número de catálogo."""
+    d = {"artista": artista, "album": album}
+    digitos = re.sub(r"[\s.-]", "", codigo or "")
+    if digitos.isdigit() and len(digitos) in (8, 12, 13, 14):
+        d["codigo_barras"] = digitos
+    elif (codigo or "").strip():
+        d["catalogo"] = codigo.strip()
+    return limpa_lido(d)
+
+
 def cmd_foto(a):
     if len(a.fotos) > MAX_FOTOS:
         raise Erro(f"no máximo {MAX_FOTOS} fotos.")
     for f in a.fotos:
         if not Path(f).is_file():
             raise Erro(f"arquivo não encontrado: {f}")
+    digitado = None
+    if not a.fotos:  # pelo nome: o que se digitou faz o papel do que se leria na foto
+        digitado = lido_digitado(a.artista, a.album, a.codigo)
+        if not any(digitado.get(k) for k in ("album", "artista", "codigo_barras", "catalogo")):
+            raise Erro("dê as fotos ou o nome do disco (--album, --artista ou --codigo).")
+
+    def marca(edicoes):  # a ficha feita com o que se digitou (a "lida" da foto)
+        for e in edicoes if digitado else []:
+            if e.get("foto") == "lida":
+                e["foto"] = "digitada"
+        return edicoes
     if a.vinil:
-        lido, edicoes = busca_vinil_por_foto(a.fotos)
+        lido, edicoes = busca_vinil(digitado) if digitado else busca_vinil_por_foto(a.fotos)
+        edicoes = marca(edicoes)
         if JSON:
             evento("foto", lido=lido, edicoes=edicoes)
             return
         for e in edicoes:
-            origem = e["id"] or e.get("url") or "lido da foto"
+            origem = e["id"] or e.get("url") or ("digitado" if e.get("foto") == "digitada" else "lido da foto")
             if e.get("completada"):
                 origem += " + " + ", ".join(e["completada"])
             print(f"\n{e['artista']} - {e['album']} {e['data']} {e['pais']}  [{origem}]")
@@ -2810,14 +2844,15 @@ def cmd_foto(a):
         exige_cd(info)
         discid, durs = le_indice(inicia_gst())
         durs = {n: s for n, s in sorted(durs.items())[:info["audio"]]}
-    lido, edicoes = busca_por_foto(a.fotos, durs, discid)
+    lido, edicoes = busca_cd(digitado, durs, discid) if digitado else busca_por_foto(a.fotos, durs, discid)
+    edicoes = marca(edicoes)
     if JSON:
         evento("foto", lido=lido, edicoes=edicoes)
         return
-    print("na foto:", ", ".join(f"{k}: {v}" for k, v in lido.items() if isinstance(v, str)) or "nada",
+    print("digitado:" if digitado else "na foto:", ", ".join(f"{k}: {v}" for k, v in lido.items() if isinstance(v, str)) or "nada",
           f"({len(lido['faixas'])} faixas)" if lido["faixas"] else "")
     for e in edicoes:
-        origem = "lido da foto" if e["foto"] == "lida" else \
+        origem = "lido da foto" if e["foto"] == "lida" else "digitado" if e["foto"] == "digitada" else \
             (e.get("url") or f"musicbrainz.org/release/{e['id']}") + \
             (f" (±{e['diferenca']} s)" if e.get("diferenca") is not None else "")
         print(f"\n{e['artista']} - {e['album']} {e['data']} {e['pais']}  [{origem}]")
@@ -3711,8 +3746,12 @@ def main():
     x.add_argument("--artista", help="sem id: busca a edição pelo artista e pelo álbum")
     x.add_argument("--faixas", type=int, help="número de faixas, para escolher a edição certa")
     x.add_argument("--ano", help="ano, para escolher a edição certa")
-    x = novo("foto", cmd_foto, "identifica o CD pela foto da capa, do encarte ou do disco (Ollama)")
-    x.add_argument("fotos", nargs="+", metavar="foto", help=f"até {MAX_FOTOS} imagens")
+    x = novo("foto", cmd_foto, "identifica o CD pela foto da capa, do encarte ou do disco (Ollama), "
+                               "ou pelo nome (--album, --artista, --codigo)")
+    x.add_argument("fotos", nargs="*", metavar="foto", help=f"até {MAX_FOTOS} imagens")
+    x.add_argument("--album", default="", help="sem fotos: o nome do álbum")
+    x.add_argument("--artista", default="", help="sem fotos: o artista")
+    x.add_argument("--codigo", default="", help="sem fotos: código de barras ou número de catálogo")
     x.add_argument("--duracoes", help="segundos de cada faixa, separados por vírgula (padrão: lê o drive)")
     x.add_argument("--discid", help="disc ID do CD (padrão: lê o drive)")
     x.add_argument("--vinil", action="store_true", help="disco de vinil: capa, contracapa ou selo; sem o drive")

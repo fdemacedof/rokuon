@@ -1534,7 +1534,7 @@ class PainelAlbum(Vertical):
                     yield Button(tr("ficha técnica"), classes="b_ficha")
                     yield Button(tr("+ playlist"), classes="b_pl")
                     yield Button(tr("remover"), classes="b_remover")
-                    yield Button(tr("buscar por foto"), classes="b_foto")
+                    yield Button(tr("buscar por nome ou foto"), classes="b_foto")
                     yield Button(tr("dados à mão"), classes="b_manual")
                     yield Button(tr("↗ MusicBrainz"), classes="b_associar")
                     yield Button(tr("cortar silêncio"), classes="b_cortar")
@@ -1668,7 +1668,7 @@ class PainelVideo(Vertical):
 
 
 ORIGEM_EDICAO = {"musicbrainz": tr("MusicBrainz"), "wikipedia": tr("Wikipédia"), "discogs": tr("Discogs"),
-                 "lida": tr("lido da foto"), "manual": tr("à mão")}
+                 "lida": tr("lido da foto"), "digitada": tr("digitado"), "manual": tr("à mão")}
 
 
 def sem_dados(alb):
@@ -1878,31 +1878,47 @@ def qr_estilizado(texto, cores):
 
 
 class FotoCelular(ModalScreen):
-    """O QR para mandar as fotos pelo celular (a primeira opção) e, embaixo, a escolha de
-    arquivos do computador. Devolve a lista das fotos, "arquivo" ou None."""
+    """A busca de um disco: pelo nome (artista, álbum, código) em cima e, se há o leitor de
+    fotos, o QR para mandar as fotos pelo celular e a escolha de arquivos do computador.
+    Devolve {"artista", "album", "codigo"} (pelo nome), a lista das fotos, "arquivo" ou None."""
     BINDINGS = [Binding("escape", "dismiss(None)", tr("voltar"))]
 
-    def __init__(self, titulo, dica, cores):
+    def __init__(self, titulo, dica, cores, foto=True):
         super().__init__()
-        self.titulo, self.dica, self.cores = titulo, dica, cores
+        self.titulo, self.dica, self.cores, self.foto = titulo, dica, cores, foto
         self.proc, self.fotos = None, []
         self.pasta = disco.CACHE / "fotos-celular" / time.strftime("%Y%m%d-%H%M%S")
 
     def compose(self) -> ComposeResult:
         with Vertical(id="caixa", classes="neutra celular"):
             yield Static(f"[b]{escape(self.titulo)}[/b]")
-            yield Static(tr("aponte a câmera do celular para o código: as fotos chegam aqui."), classes="nota")
+            yield Static(tr("pelo nome, como está na capa. o código de barras ou o nº de catálogo acha a edição "
+                            "exata, quando o MusicBrainz tem."), classes="nota")
+            yield Input(placeholder=tr("álbum"), id="bn_album", classes="compacto")
+            yield Input(placeholder=tr("artista (opcional)"), id="bn_artista", classes="compacto")
+            yield Input(placeholder=tr("código de barras ou nº de catálogo (opcional)"), id="bn_codigo", classes="compacto")
+            with Horizontal(classes="botoes"):
+                if not self.foto:
+                    yield Button(tr("voltar"), id="nao")
+                yield Button(tr("buscar pelo nome"), variant="primary", id="bn_buscar")
+            if not self.foto:
+                return
+            yield Static(tr("ou pela foto: aponte a câmera do celular para o código, as fotos chegam aqui."),
+                         classes="nota", id="qr_dica")
             yield Static(tr("abrindo…"), id="qr_codigo")
             yield Static(id="qr_url", classes="nota")
             yield Static(tr("aguardando fotos…"), id="qr_estado")
             yield Static(id="qr_firewall", classes="nota")
             with Horizontal(classes="botoes"):
                 yield Button(tr("voltar"), id="nao")
-                yield Button(tr("✓ buscar"), variant="primary", id="qr_buscar", disabled=True)
+                yield Button(tr("✓ buscar pelas fotos"), variant="primary", id="qr_buscar", disabled=True)
             with Horizontal(classes="acoes"):
                 yield Button(tr("▦ ou escolha arquivos do computador"), id="qr_arquivo")
 
     def on_mount(self):
+        self.query_one("#bn_album", Input).focus()
+        if not self.foto:
+            return
         velhas = disco.CACHE / "fotos-celular"
         for d in velhas.glob("*") if velhas.is_dir() else []:
             if time.time() - d.stat().st_mtime > 86400:  # fotos de buscas antigas
@@ -1958,8 +1974,21 @@ class FotoCelular(ModalScreen):
         elif ev == "erro":
             self.query_one("#qr_codigo", Static).update(tr("[dim]erro: {x}[/]", x=escape(minuscula(msg(d.get('texto', ''))))))
 
+    @on(Input.Submitted)
+    @on(Button.Pressed, "#bn_buscar")
+    def pelo_nome(self, e):
+        e.stop()
+        nome = {k: self.query_one(f"#bn_{k}", Input).value.strip() for k in ("album", "artista", "codigo")}
+        if not any(nome.values()):
+            self.notify(tr("digite o álbum, o artista ou o código."), severity="warning")
+            self.query_one("#bn_album", Input).focus()
+            return
+        self.dismiss(nome)
+
     @on(Button.Pressed)
     def botao(self, e):
+        if e.button.id == "bn_buscar":  # é do pelo_nome
+            return
         self.dismiss({"qr_buscar": list(self.fotos) or None, "qr_arquivo": "arquivo"}.get(e.button.id))
 
 
@@ -2489,7 +2518,7 @@ class Discos(App):
                     yield Static(id="v_medidor")
                     with Horizontal(classes="acoes"):
                         yield Button(tr("↺ testar o nível de novo"), id="v_zera")
-                        yield Button(tr("buscar por foto"), id="v_foto")
+                        yield Button(tr("buscar por nome ou foto"), id="v_foto")
                     with Horizontal(classes="linha", id="v_linha_edicao"):
                         yield Label(tr("edição"))
                         yield Select([], classes="compacto", prompt="—", id="v_edicao")
@@ -3362,7 +3391,7 @@ class Discos(App):
     def lista_edicoes(self):
         sel = self.w("#c_edicao")
         sel.set_options([(" ".join(f"{x['artista']} - {x['album']} {x['data']} {x.get('pais', '')}".split())
-                          + (f" · {ORIGEM_EDICAO[x['foto']]}" if x.get("foto") in ("lida", "wikipedia") else ""), k)
+                          + (f" · {ORIGEM_EDICAO[x['foto']]}" if x.get("foto") in ("lida", "digitada", "wikipedia") else ""), k)
                          for k, x in enumerate(self.edicoes)])
         sel.value = 0
         self.mostra_edicao(0)
@@ -3459,20 +3488,20 @@ class Discos(App):
         b = painel.query_one(".b_foto", Button)
         # e num CD já gravado que ficou sem dados (que também pode ser preenchido à mão)
         sem = painel.id == "painel_bib" and sem_dados(alb)
-        b.display = (cd or sem) and bool(self.leitor)
+        b.display = cd or sem  # pelo nome não precisa do leitor; a foto, sim (a janela da busca sabe)
         painel.query_one(".b_manual").display = painel.id == "painel_bib" and editavel(alb)
         b.disabled = self.lendo_foto
-        b.label = tr("lendo a foto…") if self.lendo_foto else tr("buscar por foto")
+        b.label = tr("buscando…") if self.lendo_foto else tr("buscar por nome ou foto")
         painel.query_one(".b_associar").display = cd and alb.get("foto") == "musicbrainz" \
             and bool(self.toc and self.discid)
         painel.call_after_refresh(painel.arruma_acoes)
 
     def pede_fotos(self, alb=None):
         if alb and alb.get("chave") != "cd":  # um CD já gravado, sem dados
-            self.fotos_do_disco(tr("fotos de {x}", x=alb['album']), tr("capa, contracapa, encarte ou o disco"),
+            self.fotos_do_disco(tr("buscar {x}", x=alb['album']), tr("capa, contracapa, encarte ou o disco"),
                                 lambda fotos: self.busca_foto_bib(alb, fotos))
             return
-        self.fotos_do_disco(tr("fotos do CD"), tr("capa, contracapa, encarte ou o disco"), self.busca_foto)
+        self.fotos_do_disco(tr("buscar o CD"), tr("capa, contracapa, encarte ou o disco"), self.busca_foto)
 
     def fotos_do_disco(self, titulo, dica, recebeu):
         """Primeiro o celular (QR); embaixo, os arquivos do computador."""
@@ -3481,7 +3510,7 @@ class Discos(App):
                 self.pede_arquivo(f"{titulo} ({dica})", recebeu, varios=True)
             elif r:
                 recebeu(r)
-        self.push_screen(FotoCelular(titulo, dica, self.cfg["cores"]), resp)
+        self.push_screen(FotoCelular(titulo, dica, self.cfg["cores"], foto=bool(self.leitor)), resp)
 
     def soltou(self, caminhos):
         """Arquivos arrastados para a janela (ou colados no terminal): fotos do CD no drive ou,
@@ -3507,19 +3536,27 @@ class Discos(App):
         if self.info.get("tipo") != "cd" or not self.duracoes:
             self.notify(tr("coloque o CD no drive para buscar pela foto."), severity="warning")
             return
+        busca = self.args_busca(fotos)
+        if busca is None or self.lendo_foto:
+            return
+        self.lendo_foto = True
+        self.botoes_foto(self.w("#painel_cd", PainelAlbum))
+        self.notify(tr("procurando no MusicBrainz e na Wikipédia…") if isinstance(fotos, dict)
+                    else tr("lendo a foto e procurando no MusicBrainz…"))
+        self.le_fotos(self.leitura, busca)
+
+    def args_busca(self, fotos):
+        """Os argumentos do "disco foto": o nome digitado ({"album", "artista", "codigo"}) ou as fotos.
+        None se não dá (fotos sem o leitor)."""
+        if isinstance(fotos, dict):
+            return [f"--{k}={v}" for k, v in fotos.items() if v]
         if not self.leitor:
             self.notify(tr("a busca por foto precisa do Ollama rodando, com o modelo {m}.", m=disco.MODELO_VISAO),
                         severity="warning")
-            return
-        if self.lendo_foto:
-            return
+            return None
         if len(fotos) > disco.MAX_FOTOS:
             self.notify(tr("no máximo {n} fotos: ficaram as primeiras.", n=disco.MAX_FOTOS), severity="warning")
-            fotos = fotos[:disco.MAX_FOTOS]
-        self.lendo_foto = True
-        self.botoes_foto(self.w("#painel_cd", PainelAlbum))
-        self.notify(tr("lendo a foto e procurando no MusicBrainz…"))
-        self.le_fotos(self.leitura, fotos)
+        return list(fotos[:disco.MAX_FOTOS])
 
     @work(thread=True, group="foto")
     def le_fotos(self, vez, fotos):
@@ -3549,6 +3586,9 @@ class Discos(App):
                         "{n} edições do MusicBrainz conferem com o disco: escolha em CD → FLAC, na edição.", len(ids))
         elif any(x.get("foto") == "wikipedia" for x in novas):
             texto = tr("o MusicBrainz não tem este disco, mas a Wikipédia tem: escolha em CD → FLAC, na edição.")
+        elif any(x.get("foto") == "digitada" for x in novas):
+            texto = tr("o MusicBrainz e a Wikipédia não acharam este disco: a ficha ficou com o que você digitou. "
+                       "tente outro nome, só o álbum ou a foto.")
         else:
             texto = tr("o MusicBrainz e a Wikipédia não têm este disco: a ficha ficou com o que a foto mostra.")
             if lido.get("faixas") and len(lido["faixas"]) != n:
@@ -3559,17 +3599,14 @@ class Discos(App):
         """Fotos de um CD já gravado que ficou sem dados: o que se achar vai para os arquivos."""
         if not fotos or self.lendo_foto:
             return
-        if not self.leitor:
-            self.notify(tr("a busca por foto precisa do Ollama rodando, com o modelo {m}.", m=disco.MODELO_VISAO),
-                        severity="warning")
+        busca = self.args_busca(fotos)
+        if busca is None:
             return
-        if len(fotos) > disco.MAX_FOTOS:
-            self.notify(tr("no máximo {n} fotos: ficaram as primeiras.", n=disco.MAX_FOTOS), severity="warning")
-            fotos = fotos[:disco.MAX_FOTOS]
         self.lendo_foto = True
         self.botoes_foto(self.w("#painel_bib", PainelAlbum))
-        self.notify(tr("lendo a foto e procurando no MusicBrainz e na Wikipédia…"))
-        self.le_fotos_bib(alb, fotos)
+        self.notify(tr("procurando no MusicBrainz e na Wikipédia…") if isinstance(fotos, dict)
+                    else tr("lendo a foto e procurando no MusicBrainz e na Wikipédia…"))
+        self.le_fotos_bib(alb, busca)
 
     @work(thread=True, group="foto")
     def le_fotos_bib(self, alb, fotos):
@@ -6305,7 +6342,6 @@ class Discos(App):
         self.w("#v_descartar").disabled = bool(self.gravando) or not grav
         for w in ("#v_entrada", "#v_qualidade", "#v_subsonico", "#v_nlados", "#v_lado"):
             self.w(w).disabled = bool(self.gravando)
-        self.w("#v_foto").display = bool(self.leitor)
         self.w("#v_zera").disabled = bool(self.gravando)
         self.w("#v_foto").disabled = self.lendo_foto
         self.mostra_faixas_vinil()
@@ -6369,15 +6405,19 @@ class Discos(App):
 
     @on(Button.Pressed, "#v_foto")
     def foto_vinil(self):
-        self.fotos_do_disco(tr("fotos do vinil"), tr("capa, contracapa ou o selo do disco"), self.busca_foto_vinil)
+        self.fotos_do_disco(tr("buscar o vinil"), tr("capa, contracapa ou o selo do disco"), self.busca_foto_vinil)
 
     def busca_foto_vinil(self, fotos):
         if not fotos or self.lendo_foto:
             return
+        busca = self.args_busca(fotos)
+        if busca is None:
+            return
         self.lendo_foto = True
         self.atualiza_vinil()
-        self.notify(tr("lendo a foto e procurando no MusicBrainz, no Discogs e na Wikipédia…"))
-        self.le_foto_vinil(fotos[:disco.MAX_FOTOS])
+        self.notify(tr("procurando no MusicBrainz, no Discogs e na Wikipédia…") if isinstance(fotos, dict)
+                    else tr("lendo a foto e procurando no MusicBrainz, no Discogs e na Wikipédia…"))
+        self.le_foto_vinil(busca)
 
     @work(thread=True, group="foto")
     def le_foto_vinil(self, fotos):
@@ -6401,12 +6441,14 @@ class Discos(App):
         sel.value = 0
         conta = {}
         for x in self.vin["edicoes"]:
-            if x["foto"] != "lida":
+            if x["foto"] not in ("lida", "digitada"):
                 conta[x["foto"]] = conta.get(x["foto"], 0) + 1
         achadas = ", ".join(tr("{n} no {x}", n=n, x=ORIGEM_EDICAO[o]) if o != "wikipedia" else tr("{n} na Wikipédia", n=n)
                             for o, n in conta.items())
         total = sum(conta.values())
+        digitada = any(x["foto"] == "digitada" for x in self.vin["edicoes"])
         self.notify(trn("1 edição em vinil: {x}.", "{n} edições em vinil: {x}.", total, x=achadas) if total else
+                    tr("nenhuma edição achada: a ficha ficou com o que você digitou.") if digitada else
                     tr("nenhuma edição achada: a ficha ficou com o que a foto mostra."), timeout=8)
 
     @on(Select.Changed, "#v_edicao")

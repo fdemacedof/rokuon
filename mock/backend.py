@@ -56,7 +56,7 @@ def posicionais():
     """Os argumentos sem opção (depois de --, tudo)."""
     saida, pula = [], False
     com_valor = {"--faixas", "--edicao", "--edicao-json", "--pasta", "--entrada", "--taxa", "--bits", "--saida",
-                 "--album", "--artista", "--mbid", "--discid", "--duracoes", "--dica", "--cores", "-p", "-m", "-t"}
+                 "--album", "--artista", "--mbid", "--discid", "--duracoes", "--dica", "--cores", "-p", "-m", "-t", "--codigo"}
     for k, x in enumerate(args[1:], 1):
         if pula:
             pula = False
@@ -192,8 +192,10 @@ def tocar_dvd():
 # ---------- busca por foto ----------
 
 def foto():
-    avisa("lendo a foto...")
-    espera(6)
+    digitado = not posicionais()  # pelo nome: sem a leitura da foto
+    if not digitado:
+        avisa("lendo a foto...")
+        espera(6)
     avisa("procurando no MusicBrainz...")
     espera(3)
     avisa("procurando na Wikipédia...")
@@ -217,6 +219,8 @@ def foto():
              "lados": lados, "creditos": {"geral": [], "lados": {}}},
             disco.edicao_vinil_lida(lido)]
         edicoes[0]["data"] = v["ano"]  # completada pela Wikipédia
+        if digitado:
+            edicoes[-1]["foto"] = "digitada"
         evento("foto", lido=lido, edicoes=edicoes)
         return
     durs = [float(x) for x in (opcao("--duracoes") or "30,30,30,30").split(",")]
@@ -234,6 +238,8 @@ def foto():
          "selo": "", "catalogo": "", "foto": "wikipedia", "diferenca": 4.0,
          "url": "https://example.org/wikipedia-mock", "capa_url": None},
         disco.edicao_lida(lido, durs, opcao("--discid") or "")]
+    if digitado:
+        edicoes[-1]["foto"] = "digitada"
     evento("foto", lido=lido, edicoes=edicoes)
 
 

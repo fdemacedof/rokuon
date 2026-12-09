@@ -37,9 +37,10 @@ verdade.
 
 ### Gravar
 - **CD → FLAC**: áudio sem perda, com tags e capa do MusicBrainz.
-- **Busca por foto**: CD fora do MusicBrainz? Escolha ou arraste para a janela até 3
-  fotos da capa, contracapa, encarte ou do disco. Um modelo de visão local (Ollama) lê o
-  texto e os compositores. As edições do MusicBrainz com as mesmas durações do CD entram
+- **Busca por nome ou foto**: CD fora do MusicBrainz? Digite o álbum (e, se quiser, o
+  artista e o código de barras ou o nº de catálogo), ou escolha ou arraste para a janela
+  até 3 fotos da capa, contracapa, encarte ou do disco. Pelo nome, a resposta vem em
+  segundos; pela foto, um modelo de visão local (Ollama) lê o texto e os compositores. As edições do MusicBrainz com as mesmas durações do CD entram
   na frente, depois os álbuns da Wikipédia (pt e en) com a lista de faixas; sem nenhum, a
   ficha fica com o que a foto mostra. `↗ MusicBrainz` abre o site para associar o disco à
   edição, e da próxima vez ele é reconhecido sozinho. Um CD já gravado que ficou sem dados
@@ -54,8 +55,8 @@ verdade.
   - **A gravação** começa quando a agulha toca o disco. As pausas entre as músicas não
     param nada: ela para no "parar" ou sozinha, 5 s depois do tempo máximo de um lado de
     LP (30 min).
-  - **Os dados** vêm da busca por foto da capa, da contracapa ou do selo, no MusicBrainz, no
-    Discogs e na Wikipédia. Um completa o outro: o ano, as músicas de cada lado, a capa e a
+  - **Os dados** vêm da busca pelo nome ou pela foto da capa, da contracapa ou do selo,
+    no MusicBrainz, no Discogs e na Wikipédia. Um completa o outro: o ano, as músicas de cada lado, a capa e a
     ficha técnica (créditos do disco, de cada lado e de cada música).
   - **Ao concluir**, os lados viram `Lado A.flac`, `Lado B.flac`… (C, D… num álbum duplo),
     em 24 bits até 192 kHz. O silêncio antes da agulha e o sulco final são cortados.
@@ -159,7 +160,7 @@ DVDs comerciais costumam ser criptografados (CSS): para tocá-los, instale tamb�
 `libdvd-pkg`.
 
 A busca por foto precisa do [Ollama](https://ollama.com) rodando no computador, com um
-modelo de visão (o botão só aparece quando ele está disponível):
+modelo de visão (sem ele, a busca fica só pelo nome):
 
 ```sh
 ollama pull qwen3-vl:4b-instruct
