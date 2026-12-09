@@ -1,0 +1,42 @@
+#!/usr/bin/env python3
+"""Troca o disco do drive falso (a interface percebe em até 3 s).
+
+    mock/drive vazio | aberto | lendo | sem-drive
+    mock/drive cd gravado | novo | desconhecido
+    mock/drive dvd [RÓTULO]
+    mock/drive dados [RÓTULO]
+
+Um disco passa antes por "lendo" (3,5 s), como no drive de verdade; --ja pula essa espera.
+"""
+import json
+import os
+import sys
+import time
+from pathlib import Path
+
+SB = Path(os.environ.get("ROKUON_SANDBOX") or Path(__file__).resolve().parent.parent / ".sandbox")
+arq = SB / "mock" / "drive.json"
+ja = "--ja" in sys.argv
+a = [x for x in sys.argv[1:] if x != "--ja"] or ["?"]
+cds = sorted(p.name for p in (SB / "mock" / "cds").glob("*")) if (SB / "mock" / "cds").is_dir() else []
+estados = {"sem-drive": 0, "vazio": 1, "aberto": 2, "lendo": 3}
+if a[0] in estados:
+    d = {"estado": estados[a[0]]}
+elif a[0] == "cd" and len(a) > 1 and a[1] in cds:
+    n = len(json.loads((SB / "mock" / "cds" / a[1] / "cd.json").read_text())["duracoes"])
+    d = {"estado": 4, "audio": n, "cd": a[1]}
+elif a[0] == "dvd":
+    d = {"estado": 4, "dvd": True, "rotulo": a[1] if len(a) > 1 else "FILME_DE_TESTE", "fs": "udf",
+         "bytes": 4_294_967_296}
+elif a[0] == "dados":
+    d = {"estado": 4, "rotulo": a[1] if len(a) > 1 else "BACKUP_2009", "fs": "iso9660", "bytes": 512_000_000}
+else:
+    sys.exit(__doc__ + f"\nCDs: {', '.join(cds) or 'nenhum (rode mock/gera.py)'}")
+arq.parent.mkdir(parents=True, exist_ok=True)
+if d["estado"] == 4 and not ja:
+    # como um drive de verdade: "lendo" antes do disco (a interface só relê quando o estado muda)
+    arq.write_text(json.dumps({"estado": 3}))
+    print("drive: lendo...", flush=True)
+    time.sleep(3.5)
+arq.write_text(json.dumps(d))
+print("drive:", " ".join(a))

@@ -8,6 +8,7 @@ sem um Mac para testar: o que estiver errado aparece no primeiro teste de verdad
 import ctypes
 import ctypes.util
 import fcntl
+import json
 import os
 import plistlib
 import re
@@ -20,6 +21,16 @@ MAC = sys.platform == "darwin"
 
 # estados do drive (os mesmos números do ioctl CDROM_DRIVE_STATUS do Linux)
 SEM_DRIVE, VAZIO, ABERTO, LENDO, PRONTO = 0, 1, 2, 3, 4
+
+# testes da interface (mock/): o drive é um JSON, trocado pelo mock/drive, sem hardware
+MOCK_DRIVE = os.environ.get("ROKUON_MOCK_DRIVE")
+
+
+def _mock_drive():
+    try:
+        return json.loads(Path(MOCK_DRIVE).read_text())
+    except (OSError, ValueError):
+        return {"estado": VAZIO}
 
 
 def _roda(cmd, timeout=15):
@@ -52,6 +63,8 @@ def dispositivo():
 
 def estado_drive(dev):
     """SEM_DRIVE, VAZIO, ABERTO, LENDO ou PRONTO."""
+    if MOCK_DRIVE:
+        return int(_mock_drive().get("estado", VAZIO))
     if MAC:
         if dev.startswith("/dev/sem_drive"):  # os testes usam este nome para simular sem drive
             return SEM_DRIVE
@@ -85,6 +98,10 @@ def _diskutil(dev):
 def info_disco(dev):
     """O disco no drive: {"audio": faixas de áudio, "dvd": bool, "rotulo": str, "fs": "udf" |
     "iso9660" | "", "volume": onde o sistema montou (no Mac, o CD de áudio vira AIFFs)}."""
+    if MOCK_DRIVE:
+        d = _mock_drive()
+        return {"audio": d.get("audio", 0), "dvd": bool(d.get("dvd")), "rotulo": d.get("rotulo", ""),
+                "fs": d.get("fs", ""), "volume": ""}
     if MAC:
         d, u = _drutil(), _diskutil(dev)
         fs = (u.get("FilesystemType") or u.get("FilesystemName") or "").lower()
@@ -101,6 +118,8 @@ def info_disco(dev):
 
 def tamanho_disco(dev):
     """Bytes do disco inteiro."""
+    if MOCK_DRIVE:
+        return int(_mock_drive().get("bytes", 0))
     if MAC:
         u = _diskutil(dev)
         return int(u.get("TotalSize") or u.get("Size") or 0)
@@ -118,6 +137,9 @@ def dispositivo_bruto(dev):
 
 def ejeta(dev):
     """Abre a bandeja. Devolve o erro, ou None."""
+    if MOCK_DRIVE:
+        Path(MOCK_DRIVE).write_text(json.dumps({"estado": ABERTO}))
+        return None
     cmd = ["drutil", "eject"] if MAC else ["eject", dev]
     r = _roda(cmd, timeout=60)
     if r is None:

@@ -6,3 +6,5 @@ __pycache__/
 debian/rokuon/
 debian/files
 debian/*.substvars
+# gerada pelo mock/gera.py
+.sandbox/

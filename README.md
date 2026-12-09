@@ -19,9 +19,14 @@ verdade.
 
 ### Ler
 - Toca CDs e os álbuns do catálogo, sem pausa entre as faixas (GStreamer).
-- O player ocupa a tela com a capa grande, um visor de videocassete
-  (`▶ 再生  07  01:07 / 04:05`), as teclas `[ ◀◀ ] [ ▶ ] [ ▮▮ ] [ ■ ] [ ▶▶ ]`, os
-  créditos da faixa, as barras do áudio (ou o disco do ROKUON girando) e a fila.
+- O player tem as faixas e os créditos à esquerda, o visual à direita e, embaixo, um visor
+  de videocassete (`▶ 再生  07  01:07 / 04:05`) com as teclas
+  `[ ◀◀ ] [ ▶ ] [ ▮▮ ] [ ■ ] [ ▶▶ ]`. `v` troca o visual: capa, disco girando, barras,
+  cascata, créditos, ponteiros de VU, rolos de fita ou nada (um para CD, outro para vinil).
+- `-` e `=` mudam o volume. A fila e a posição ficam guardadas e voltam, em pausa, na
+  próxima vez (menos o CD, que pode não estar no drive).
+- **Mini player**: `m` encolhe a janela para só o player, com a próxima faixa e a tarefa em
+  andamento. A música aparece nos controles de mídia do sistema (no GNOME, nas notificações).
 - **Vinil** toca como vinil: um arquivo por lado, com as músicas do lado numa lista à
   esquerda (a atual marcada pelo tempo; um clique pula para ela) e o disco grande girando
   com a capa no selo. No fim do lado, o disco aparece virando e espera o play, como na
@@ -79,6 +84,10 @@ verdade.
 - **Videoteca**: as ISOs e MKVs da pasta de vídeos, em cartões com título e ano e o
   pôster do filme, buscado na Wikipedia; importa de outro lugar.
 - **Playlists** em `.m3u8` comuns, que qualquer tocador lê; random só nelas.
+- **Busca**: `/` procura em álbum, artista, ano, faixas, selo, número de catálogo e
+  créditos, sem ligar para acentos. Aceita termos como `ano:1970-1979`, `selo:`, `comp:`,
+  `tipo:vinil`, `sem:capa`, `tam:>1gb` e `-palavra`. `f` troca o filtro rápido e `o` a
+  ordem (artista, título, mais novos).
 - Remover manda para a lixeira.
 
 ![A videoteca: um cartão por vídeo, com capa](docs/videoteca.png)
@@ -89,6 +98,8 @@ verdade.
 
 ## Do seu jeito
 
+- **Idioma**: português, English ou 日本語 (em Configurações). O que vai gravado nos
+  arquivos fica em português.
 - **Temas**: 20 prontos (mainframe, VT220 âmbar, fósforo P1, ciano CRT…), dezenas de
   cores para bordas, fundo e texto, qualquer cor em `# hex` e "salvar tema atual".
 - **Fonte**: Glass TTY VT220, IBM 3270, Spleen, GNU Unifont, OCR-A ou IBM Plex Mono, no tamanho
@@ -116,7 +127,9 @@ Funciona, mas é novo ou ainda está em teste:
   fotos pelo celular (QR) ainda não foi testado com um celular de verdade.
 - **Discogs e Wikipédia no vinil**: num vinil que também está no MusicBrainz, a ficha
   técnica mostra os créditos de cada lado junto com os da primeira faixa.
-- **Manual** (Ajuda): ainda não fala do vinil.
+- **Manual** (Ajuda): ainda não fala do vinil, da busca, do volume nem dos visuais novos.
+- **Visuais, volume e mini player**: testados com sons de teste, ainda pouco com música de
+  verdade. A tradução para o japonês precisa de revisão.
 - **macOS**: beta (veja abaixo).
 
 ## Instalar
@@ -190,7 +203,12 @@ do cdparanoia) e o id do disco vem do libdiscid. Se algo falhar, a janela guarda
 rokuon            # janela própria, com as capas em imagem
 disco             # a mesma interface no terminal
 disco --help      # linha de comando: info, rip-cd, ficha, foto, iso, mkv, importa-iso...
+./rodar.sh        # no código: a interface com dados falsos, sem drive nem os seus arquivos
 ```
+
+O `rodar.sh` usa a pasta `.sandbox`, gerada pelo `mock/gera.py`, com álbuns, vinis e vídeos
+inventados, e um drive falso, que se troca com `mock/drive` (`mock/drive cd novo`,
+`mock/drive dvd`...).
 
 ## Arquivos
 
@@ -200,6 +218,9 @@ disco --help      # linha de comando: info, rip-cd, ficha, foto, iso, mkv, impor
 | `tui.py`    | interface (Textual) |
 | `janela.py` | janela GTK com terminal VTE embutido: capas, disco girando e tela de CRT |
 | `plataforma.py` | o que muda entre Linux e macOS: drive, lixeira, notificações, programas de fora |
+| `idiomas.py` | inglês e japonês: as traduções e o manual |
+| `mpris.py`  | os controles de mídia do sistema (MPRIS) |
+| `mock/`, `rodar.sh` | testes da interface sem hardware: dados falsos, drive e backend falsos; `mock/confere_idiomas.py` confere as traduções |
 | `mac/`      | instalação no macOS (beta) |
 | `debian/`   | empacotamento, ícone, atalho e página de manual |
 

@@ -1,0 +1,17 @@
+#!/usr/bin/env python3
+"""O backend da caixa de areia (DISCO_BACKEND, apontado pelo rodar.sh).
+
+Executado, roda o backend falso (mock/backend.py). Importado (o tui.py importa o backend para
+reaproveitar funções), é o disco de verdade: as funções são as mesmas do app.
+"""
+import sys
+sys.dont_write_bytecode = True
+from pathlib import Path
+
+_AQUI = Path(__file__).resolve().parent
+if __name__ == "__main__":
+    sys.path.insert(0, str(_AQUI))
+    import backend  # noqa: F401  (roda o comando)
+else:
+    __file__ = str(_AQUI.parent / "disco")
+    exec(compile(Path(__file__).read_text(), __file__, "exec"), globals())
