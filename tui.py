@@ -3987,10 +3987,12 @@ class Discos(App):
         termos = [v for campo, v, nega in self.termos_busca("albuns") if campo in (None, "faixa") and not nega]
         if not termos:
             return
-        for k, f in enumerate(alb["faixas"]):
-            if any(t in sem_acento(n) for t in termos for n in (f["titulo"], dado(f["titulo"]))):
-                self.w("#painel_bib .faixas", OptionList).highlighted = k
-                return
+        def acertos(f):  # "faixa 3" é a faixa 3, não a primeira que tem a palavra "faixa"
+            nome = sem_acento(f"{f['titulo']} {dado(f['titulo'])}")
+            return sum(t in nome for t in termos)
+        melhor = max(range(len(alb["faixas"])), key=lambda k: acertos(alb["faixas"][k]), default=None)
+        if melhor is not None and acertos(alb["faixas"][melhor]):
+            self.w("#painel_bib .faixas", OptionList).highlighted = melhor
 
 
     # ---------- biblioteca ----------
