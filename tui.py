@@ -15,6 +15,7 @@ import sys
 import termios
 import threading
 import time
+import unicodedata
 import urllib.parse
 from pathlib import Path
 
@@ -643,6 +644,14 @@ class Fila:
         self.aleatorio = not self.aleatorio
 
 
+def sem_acento(texto):
+    """Para buscar e ordenar: "Maré" e "mare" são a mesma coisa."""
+    return "".join(c for c in unicodedata.normalize("NFKD", str(texto)) if not unicodedata.combining(c)).casefold()
+
+
+ORDENS = [("artista", "artista"), ("titulo", "título"), ("ano", "ano")]
+
+
 # ---------- widgets ----------
 
 class Menu(OptionList):
@@ -1144,6 +1153,11 @@ class Rolagem(VerticalScroll):
     BINDINGS = SETAS
 
 
+class BuscaColecao(Input):
+    """O campo de busca em cima da coleção: filtra enquanto digita; Esc limpa e fecha."""
+    BINDINGS = [Binding("escape", "app.fecha_busca", tr("fechar"))]
+
+
 class Cartao(Vertical):
     """Um disco da coleção numa caixinha fina: título em negrito, autor, o resto mais fraco."""
 
@@ -1171,6 +1185,7 @@ class Colecao(VerticalScroll):
         Binding("home", "vai(0)", show=False), Binding("end", "vai(-1)", show=False),
         Binding("enter", "escolhe", tr("abrir"), key_display="enter"),
         Binding("delete", "remove", tr("remover")),
+        Binding("slash", "app.procura", tr("buscar"), key_display="/"),
         Binding("left", "app.navega('left')", show=False), Binding("right", "app.navega('right')", show=False),
     ]
 
@@ -1884,6 +1899,8 @@ class Discos(App):
         Binding("escape", "menu", tr("menu")),
         Binding("t", "tela_tocando", tr("tocando"), show=False),
         Binding("m", "mini", tr("mini player"), show=False),
+        Binding("slash", "procura", tr("buscar"), show=False),
+        Binding("o", "ordena", tr("ordenar"), show=False),
         Binding("f2", "painel('menu')", tr("menu lateral"), show=False),
         Binding("f3", "painel('lista')", tr("lista de álbuns"), show=False),
         Binding("f4", "painel('capa')", tr("capa"), show=False),
@@ -1989,6 +2006,8 @@ class Discos(App):
     .corpo { height: 1fr; }
     .lado { width: 30; height: 1fr; padding-right: 1; }
     .lado > .lista { height: 1fr; }
+    .busca, .busca_n { display: none; }
+    .busca_n { height: 1; text-wrap: nowrap; text-overflow: ellipsis; }
     Colecao { height: 1fr; background: $background; scrollbar-size-vertical: 1; padding-right: 1; }
     Colecao:focus { background-tint: transparent; }
     .cartao { height: auto; border: heavy $borda-suave; padding: 0 1; margin-bottom: 1; }
@@ -2124,6 +2143,9 @@ class Discos(App):
         self.leitura = 0  # descarta respostas de um disco que já saiu
         # biblioteca e tocador
         self.biblioteca, self.indice, self.album_cd = [], {}, None
+        self.vis_albuns, self.vis_videos = [], []  # o que está nas listas, depois da busca e da ordem
+        self.ordem = self.cfg.get("ordem") if self.cfg.get("ordem") in dict(ORDENS) else "artista"
+        self._busca_timer = None
         self.biblioteca_lida = False
         self.motor, self.fila, self.n_toca = None, None, 0
         self.seg, self.dur, self.tocando = 0.0, 0.0, False
@@ -2191,6 +2213,8 @@ class Discos(App):
                                     yield Button(tr("ISO + MKV"), id="b_dvd_ambos")
                 with Horizontal(id="assistir", classes="pagina corpo"):
                     with Vertical(classes="lado", id="lado_videos"):
+                        yield BuscaColecao(placeholder=tr("buscar: título, ano"), id="busca_videos", classes="compacto busca")
+                        yield Static(id="busca_videos_n", classes="nota busca_n")
                         yield Colecao(id="lista_videos")
                     yield Divisor("lista", linha=True, id="div_videos")
                     yield PainelVideo(id="painel_video")
@@ -2201,6 +2225,8 @@ class Discos(App):
                             yield Button(tr("↑ importar"), id="b_importar_iso2")
                 with Horizontal(id="albuns", classes="pagina corpo"):
                     with Vertical(classes="lado"):
+                        yield BuscaColecao(placeholder=tr("buscar: álbum, artista, faixa"), id="busca_albuns", classes="compacto busca")
+                        yield Static(id="busca_albuns_n", classes="nota busca_n")
                         yield Colecao(id="lista_albuns")
                     yield Divisor("lista", linha=True, id="div_lista")
                     yield PainelAlbum(id="painel_bib")
@@ -3500,19 +3526,30 @@ class Discos(App):
         self._videoteca_chave = chave
         atual = self.w("#painel_video", PainelVideo).video
         self.videoteca = lista
-        textos = [((GRAVADO if v["gravado"] else "") + escape(v["album"]), v["ano"],
-                   f"{v['tipo']} · {gb(v['bytes'])}") for v in lista]
-        arqs = [v["arq"] for v in lista]
-        k = arqs.index(atual["arq"]) if atual and atual["arq"] in arqs else 0
-        self.w("#lista_videos", Colecao).mostra(textos, k)
+        self.mostra_videos(atual)
         vazia = not lista
         self.w("#vt_vazia").display = vazia
         self.w("#painel_video").display = self.w("#div_videos").display = not vazia
-        self.mostra_video(lista[k] if lista else None)
         self.ajusta_layout()
         faltam = [v for v in lista if not v["capa"]]
         if faltam:
             self.busca_capas_videos(faltam)
+
+    def mostra_videos(self, atual=None):
+        """Os cartões dos vídeos, depois da busca."""
+        termos = sem_acento(self.w("#busca_videos", Input).value).split()
+        self.vis_videos = [v for v in self.videoteca
+                           if all(t in sem_acento(f"{v['album']} {v['ano']} {v['tipo']} {v['nome']}") for t in termos)]
+        textos = [((GRAVADO if v["gravado"] else "") + escape(v["album"]), v["ano"],
+                   f"{v['tipo']} · {gb(v['bytes'])}") for v in self.vis_videos]
+        arqs = [v["arq"] for v in self.vis_videos]
+        k = arqs.index(atual["arq"]) if atual and atual["arq"] in arqs else 0
+        self.w("#lista_videos", Colecao).mostra(textos, k)
+        self.conta_busca("videos", len(self.vis_videos), len(self.videoteca))
+        if self.vis_videos:
+            self.mostra_video(self.vis_videos[k])
+        elif not self.videoteca:
+            self.mostra_video(None)
 
     @work(thread=True, group="capas_video", exclusive=True)
     def busca_capas_videos(self, videos):
@@ -3556,19 +3593,106 @@ class Discos(App):
 
     @on(Colecao.Destacado, "#lista_videos")
     def video_destacado(self, e):
-        if 0 <= e.k < len(self.videoteca):
-            self.mostra_video(self.videoteca[e.k])
+        if 0 <= e.k < len(self.vis_videos):
+            self.mostra_video(self.vis_videos[e.k])
 
     @on(Colecao.Escolhido, "#lista_videos")
     def video_escolhido(self, e):
-        if 0 <= e.k < len(self.videoteca):
-            self.mostra_video(self.videoteca[e.k])
+        if 0 <= e.k < len(self.vis_videos):
+            self.mostra_video(self.vis_videos[e.k])
             self.tocar()
 
     @on(Colecao.Remover, "#lista_videos")
     def video_a_remover(self, e):
-        if 0 <= e.k < len(self.videoteca):
-            self.remove_video(self.videoteca[e.k])
+        if 0 <= e.k < len(self.vis_videos):
+            self.remove_video(self.vis_videos[e.k])
+
+    # ---------- busca e ordem do catálogo ----------
+
+    def albuns_visiveis(self):
+        """Os álbuns na ordem escolhida, só os que têm todas as palavras da busca (em qualquer
+        lugar: álbum, artista, ano ou faixa; sem contar acentos nem maiúsculas)."""
+        albs = list(self.biblioteca)  # o disco já entrega por artista, ano e álbum
+        if self.ordem == "titulo":
+            albs.sort(key=lambda a: sem_acento(dado(a["album"])))
+        elif self.ordem == "ano":
+            albs.sort(key=lambda a: (a["ano"] or "0000", sem_acento(a["album"])), reverse=True)
+        termos = sem_acento(self.w("#busca_albuns", Input).value).split()
+        if not termos:
+            return albs
+        saida = []
+        for a in albs:
+            texto = sem_acento(" ".join([a["album"], a["artista"], dado(a["artista"]), a["ano"] or ""]
+                                        + [x for f in a["faixas"] for x in (f["titulo"], f.get("artista", ""))]
+                                        + [m["titulo"] for f in a["faixas"] for m in f.get("marcas") or []]))
+            if all(t in texto for t in termos):
+                saida.append(a)
+        return saida
+
+    def conta_busca(self, qual, achados, total):
+        campo = self.w(f"#busca_{qual}", Input)
+        n = self.w(f"#busca_{qual}_n")
+        n.display = campo.display and bool(campo.value.strip())
+        n.update(tr("{a} de {b}", a=achados, b=total) if achados else tr("nada encontrado"))
+
+    def action_procura(self):
+        """/ abre a busca na página do catálogo (de qualquer outro lugar, a de álbuns)."""
+        if isinstance(self.screen, ModalScreen) or self.mini:
+            return
+        if self.np_aberto:
+            self.fecha_tela_tocando()
+        if self.w("#paginas").current not in ("albuns", "assistir"):
+            self.vai_para("albuns")
+        qual = "videos" if self.w("#paginas").current == "assistir" else "albuns"
+        if not (self.videoteca if qual == "videos" else self.biblioteca):
+            return
+        self.lista_auto = False  # a lista recolhida volta
+        if self.lay["lista_oculta"]:
+            self.alterna_painel("lista")
+        self.ajusta_layout()
+        campo = self.w(f"#busca_{qual}", Input)
+        campo.display = True
+        self.conta_busca(qual, len(self.vis_videos if qual == "videos" else self.vis_albuns),
+                         len(self.videoteca if qual == "videos" else self.biblioteca))
+        campo.focus()
+
+    @on(Input.Changed, "#busca_albuns, #busca_videos")
+    def busca_mudou(self, e):
+        if self._busca_timer:  # espera parar de digitar: refazer os cartões a cada letra pesa
+            self._busca_timer.stop()
+        self._busca_timer = self.set_timer(0.15, lambda qual=e.input.id[6:]: self.aplica_busca(qual))
+
+    def aplica_busca(self, qual):
+        if qual == "videos":
+            self.mostra_videos(self.w("#painel_video", PainelVideo).video)
+        else:
+            self.atualiza_lista_albuns()
+
+    @on(Input.Submitted, "#busca_albuns, #busca_videos")
+    def busca_enter(self, e):
+        self.w(f"#lista_{e.input.id[6:]}").focus()
+
+    def action_fecha_busca(self):
+        campo = self.focused
+        qual = campo.id[6:]
+        if self._busca_timer:
+            self._busca_timer.stop()
+        campo.value = ""
+        campo.display = False
+        self.w(f"#busca_{qual}_n").display = False
+        self.w(f"#lista_{qual}").focus()
+        self.aplica_busca(qual)
+
+    def action_ordena(self):
+        """o troca a ordem dos álbuns: por artista, por título ou por ano (os mais novos primeiro)."""
+        if isinstance(self.screen, ModalScreen) or self.w("#paginas").current != "albuns" or self.np_aberto:
+            return
+        ids = [i for i, _ in ORDENS]
+        self.ordem = ids[(ids.index(self.ordem) + 1) % len(ids)]
+        self.cfg["ordem"] = self.ordem
+        grava_config(self.cfg)
+        self.atualiza_lista_albuns()
+        self.notify(tr("ordem: {x}", x=tr(dict(ORDENS)[self.ordem])), timeout=2)
 
     # ---------- biblioteca ----------
 
@@ -3602,14 +3726,16 @@ class Discos(App):
             self.importado = None
             antes = next((a["chave"] for a in self.biblioteca if a["pasta"] == novo or
                           a["pasta"].startswith(novo + os.sep)), antes)
+        self.vis_albuns = self.albuns_visiveis()
         textos = []
-        for a in self.biblioteca:
+        for a in self.vis_albuns:
             fx = a["faixas"]
             resto = " · ".join(filter(None, [a["ano"], quantas(fx), tempo(sum(f["dur"] for f in fx))]))
             textos.append(((GRAVADO if a.get("gravado") else "") + escape(dado(a["album"])), escape(dado(a["artista"])), resto))
-        chaves = [a["chave"] for a in self.biblioteca]
+        chaves = [a["chave"] for a in self.vis_albuns]
         k = chaves.index(antes) if antes in chaves else 0
         lista.mostra(textos, k)
+        self.conta_busca("albuns", len(self.vis_albuns), len(self.biblioteca))
         vazio = not self.biblioteca
         self.w("#cat_vazio").display = vazio
         painel.display = self.w("#div_lista").display = not vazio
@@ -3617,7 +3743,8 @@ class Discos(App):
         if vazio:
             self.mostra_album(painel, None)
             return
-        self.mostra_album(painel, self.biblioteca[k])
+        if self.vis_albuns and self.vis_albuns[k] is not painel.album:  # sem resultado, fica o que estava
+            self.mostra_album(painel, self.vis_albuns[k])
 
     @on(Button.Pressed, "#b_importar")
     def importa(self):
@@ -3661,20 +3788,20 @@ class Discos(App):
 
     @on(Colecao.Remover, "#lista_albuns")
     def album_a_remover(self, e):
-        if 0 <= e.k < len(self.biblioteca):
-            self.remove_album(self.biblioteca[e.k])
+        if 0 <= e.k < len(self.vis_albuns):
+            self.remove_album(self.vis_albuns[e.k])
 
     @on(Colecao.Destacado, "#lista_albuns")
     def album_destacado(self, e):
         painel = self.w("#painel_bib", PainelAlbum)
-        if 0 <= e.k < len(self.biblioteca) and self.biblioteca[e.k] is not painel.album:
-            self.mostra_album(painel, self.biblioteca[e.k])
+        if 0 <= e.k < len(self.vis_albuns) and self.vis_albuns[e.k] is not painel.album:
+            self.mostra_album(painel, self.vis_albuns[e.k])
 
     @on(Colecao.Escolhido, "#lista_albuns")
     def entra_album(self, e):
-        if 0 <= e.k < len(self.biblioteca):
-            if self.biblioteca[e.k] is not self.w("#painel_bib", PainelAlbum).album:
-                self.mostra_album(self.w("#painel_bib", PainelAlbum), self.biblioteca[e.k])
+        if 0 <= e.k < len(self.vis_albuns):
+            if self.vis_albuns[e.k] is not self.w("#painel_bib", PainelAlbum).album:
+                self.mostra_album(self.w("#painel_bib", PainelAlbum), self.vis_albuns[e.k])
             self.w("#painel_bib .faixas").focus()
 
     def volta_lista(self, lista):
