@@ -39,6 +39,9 @@ Gdk.set_program_class("rokuon")
 PASTA = Path(__file__).resolve().parent
 LOGO = next((s for s in (PASTA / "debian" / "rokuon.svg", Path("/usr/share/icons/hicolor/scalable/apps/rokuon.svg"))
              if s.exists()), None)
+# tamanho da fonte (escala do VTE): os mesmos passos de configurações → fonte na interface
+TAMANHOS = (0.8, 0.9, 1.0, 1.1, 1.2, 1.35, 1.5, 1.7, 2.0)
+
 # fontes da janela: família e quanto maior que a monoespaçada do sistema, para dar mais ou menos
 # o mesmo número de colunas (a Glass TTY e a 3270 desenham letras menores no mesmo tamanho)
 FONTES = {"glasstty": ("Glass TTY VT220", 1.3), "3270": ("IBM 3270", 1.2), "spleen": ("Spleen 8x16", 1.09),
@@ -194,6 +197,8 @@ class Conteudo(Gtk.Overlay):
         self.cliente, self.buf, self.capa, self.dialogo = None, b"", None, None
         self.term = Vte.Terminal()
         self.term.set_font(self.fonte(cfg.get("fonte", "glasstty")))
+        self.term.set_font_scale(cfg.get("tamanho", 1.0) if cfg.get("tamanho") in TAMANHOS else 1.0)
+        self.term.connect("key-press-event", self.tecla)
         self.term.set_scrollback_lines(0)
         self.term.set_mouse_autohide(True)
         self.term.set_cursor_blink_mode(Vte.CursorBlinkMode.OFF)
@@ -271,6 +276,26 @@ class Conteudo(Gtk.Overlay):
             desc.set_size(round(tam * fator) * Pango.SCALE)
         return desc
 
+    def tecla(self, _w, ev):
+        """Ctrl+= / Ctrl++ aumenta a fonte, Ctrl+- diminui, Ctrl+0 volta ao normal; a interface guarda."""
+        if not ev.state & Gdk.ModifierType.CONTROL_MASK:
+            return False
+        nome = Gdk.keyval_name(ev.keyval) or ""
+        atual = min(TAMANHOS, key=lambda t: abs(t - self.term.get_font_scale()))
+        i = TAMANHOS.index(atual)
+        if nome in ("equal", "plus", "KP_Add"):
+            novo = TAMANHOS[min(i + 1, len(TAMANHOS) - 1)]
+        elif nome in ("minus", "KP_Subtract"):
+            novo = TAMANHOS[max(i - 1, 0)]
+        elif nome in ("0", "KP_0"):
+            novo = 1.0
+        else:
+            return False
+        if novo != self.term.get_font_scale():
+            self.term.set_font_scale(novo)
+            self.manda(tamanho=novo)
+        return True
+
     # ---------- conversa com a interface ----------
 
     def aceita(self, *_):
@@ -318,6 +343,8 @@ class Conteudo(Gtk.Overlay):
                 self.muda_crt(d["crt"] if d["crt"] in CRT_NIVEIS else None)
             if "fonte" in d:  # a interface recebe as medidas novas pelo char-size-changed
                 self.term.set_font(self.fonte(d["fonte"]))
+            if d.get("tamanho") in TAMANHOS:
+                self.term.set_font_scale(d["tamanho"])
             if "escolhe_arquivo" in d:
                 try:
                     self.escolhe_arquivo(d["escolhe_arquivo"])

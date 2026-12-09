@@ -61,7 +61,8 @@ temas de cores. Abre numa janela própria em que as capas aparecem em imagem de 
 
 - **Temas**: 20 prontos (mainframe, VT220 âmbar, fósforo P1, ciano CRT…), dezenas de
   cores para bordas, fundo e texto, qualquer cor em `# hex` e "salvar tema atual".
-- **Fonte**: Glass TTY VT220, IBM 3270, Spleen, GNU Unifont, OCR-A ou IBM Plex Mono.
+- **Fonte**: Glass TTY VT220, IBM 3270, Spleen, GNU Unifont, OCR-A ou IBM Plex Mono, no tamanho
+  escolhido (de 80% a 200%; na janela, também com Ctrl+= e Ctrl+-).
 - **Layout**: as divisórias (e a borda do menu) se arrastam; F2, F3 e F4 recolhem
   menu, lista e capa; tudo cresce com a janela.
 - **Teclado ou mouse**: as setas andam pela tela inteira e tudo é clicável.

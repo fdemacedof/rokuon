@@ -340,6 +340,8 @@ AJUDA = r"""
   Glass TTY VT220 ou IBM 3270 (as duas vêm junto); Spleen, GNU Unifont,
   OCR-A e IBM Plex Mono, se instaladas (o pacote recomenda). Vale para a
   janela do ROKUON; no terminal vale a fonte do terminal.
+  "tamanho" aumenta ou diminui a letra na janela, de 80% a 200%; o mesmo
+  com ctrl+= e ctrl+- (ctrl+0 volta a 100%).
 
 ==============================================================================
   [08] TECLAS
@@ -361,6 +363,7 @@ AJUDA = r"""
   f4       capa
   ← → ↑ ↓  anda pela tela (painéis, botões, listas); clique também vale
   tab      muda de campo           ctrl+q   sai
+  ctrl+= ctrl+-  letra maior/menor (na janela; ctrl+0 volta)
 
 ==============================================================================
   [09] PROGRAMAS EXTERNOS
@@ -468,6 +471,15 @@ def razao_celula():
 
 
 # ---------- cores ----------
+
+# tamanho da fonte na janela (escala do VTE), em configurações → fonte ou Ctrl+= / Ctrl+- / Ctrl+0
+TAMANHOS = (0.8, 0.9, 1.0, 1.1, 1.2, 1.35, 1.5, 1.7, 2.0)
+
+
+def tamanho_fonte(cfg):
+    t = cfg.get("tamanho", 1.0)
+    return t if t in TAMANHOS else 1.0
+
 
 def le_config():
     try:
@@ -1812,6 +1824,9 @@ class Discos(App):
     #np_vinil { width: 16; height: 8; }
     #menu { text-wrap: nowrap; text-overflow: ellipsis; }
     #fonte_lista { height: auto; max-height: 8; margin-bottom: 1; }
+    #tam_linha { display: none; }
+    #tam_linha > Label { width: 14; }
+    #tam_linha > Select { width: 20; }
     """
 
     def __init__(self):
@@ -2033,6 +2048,10 @@ class Discos(App):
                                      classes="compacto", id="crt_nivel")
                 with Vertical(id="fonte", classes="pagina"):
                     yield OptionList(id="fonte_lista", classes="lista")
+                    with Horizontal(classes="linha", id="tam_linha"):  # só na janela
+                        yield Label("tamanho")
+                        yield Select([(f"{round(t * 100)}%", t) for t in TAMANHOS], allow_blank=False,
+                                     value=tamanho_fonte(self.cfg), classes="compacto", id="tam_fonte")
                     yield Static(id="fonte_nota", classes="nota")
                 with Rolagem(id="ajuda", classes="pagina"):
                     yield Static(escape(AJUDA.lstrip("\n")).replace("{VERSAO}", VERSAO).replace(
@@ -2645,6 +2664,27 @@ class Discos(App):
                                      "rodando no terminal, vale a fonte do terminal: esta escolha muda a janela "
                                      "do ROKUON (atalho ROKUON ou comando rokuon).")
         self.w("#fonte_nota").display = not self.ponte
+        self.w("#tam_linha").display = bool(self.ponte)
+        self.mostra_tamanho()
+
+    def mostra_tamanho(self):
+        t = tamanho_fonte(self.cfg)
+        sel = self.w("#tam_fonte", Select)
+        if sel.value != t:
+            self.tam_carregando = True
+            sel.value = t
+
+    @on(Select.Changed, "#tam_fonte")
+    def troca_tamanho(self, e):
+        if getattr(self, "tam_carregando", False):
+            self.tam_carregando = False
+            return
+        if not isinstance(e.value, float) or e.value == tamanho_fonte(self.cfg):
+            return
+        self.cfg["tamanho"] = e.value
+        grava_config(self.cfg)
+        if self.ponte:
+            self.ponte.manda(tamanho=e.value)
 
     @on(OptionList.OptionHighlighted, "#fonte_lista")
     def escolhe_fonte(self, e):
@@ -3524,6 +3564,10 @@ class Discos(App):
                 resposta((d["arquivo"].get("caminhos") or ([caminho] if caminho else None)) if varios else caminho)
         if "soltou" in d:
             self.soltou(d["soltou"])
+        if "tamanho" in d:  # Ctrl+= / Ctrl+- na janela
+            self.cfg["tamanho"] = d["tamanho"]
+            grava_config(self.cfg)
+            self.mostra_tamanho()
 
     def ver_capa(self, alvo):
         """Abre a capa inteira no visualizador de imagens do sistema."""
