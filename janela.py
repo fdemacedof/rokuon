@@ -10,6 +10,8 @@ uma mensagem JSON por linha:
                        crt "suave" | "media" | "forte" | null (a tela de tubo),
                        virada {x, y, w, h, de, para} ou null (o vinil virando de lado, no lugar da
                        capa do player; de e para são os SVGs das duas faces),
+                       painel {tipo "vu" | "fita", x, y, w, h, gira, fr, cores} ou null (o visual que a
+                       janela desenha) e nivel [esq, dir] (de 0 a 1, os ponteiros do VU),
                        mini {cols, linhas} ou null (a janela encolhe para o mini player, ou volta),
                        mini_fixas [linhas] (no mini player, as linhas com controles: o resto arrasta),
                        traz true (os controles de mídia pediram a janela),
@@ -194,6 +196,146 @@ def rgba(cor):
     return c
 
 
+VERMELHO = (0.878, 0.322, 0.247)  # o vermelho do logo: a zona alta do VU e a cabeça da fita
+VEL_FITA = 0.9  # a velocidade da fita: a bobina menor gira mais rápido, como numa de verdade
+
+
+def cor_cairo(cor):
+    c = rgba(cor)
+    return c.red, c.green, c.blue
+
+
+def mistura(a, b, f):
+    return tuple(x + (y - x) * f for x, y in zip(a, b))
+
+
+def caixa_redonda(cr, x, y, w, h, r):
+    cr.new_sub_path()
+    cr.arc(x + w - r, y + r, r, -math.pi / 2, 0)
+    cr.arc(x + w - r, y + h - r, r, 0, math.pi / 2)
+    cr.arc(x + r, y + h - r, r, math.pi / 2, math.pi)
+    cr.arc(x + r, y + r, r, math.pi, 3 * math.pi / 2)
+    cr.close_path()
+
+
+def desenha_vu(cr, w, h, niveis, cores):
+    """Dois mostradores: lado a lado se houver largura, senão um sobre o outro."""
+    lado_a_lado = w >= 1.4 * h
+    n_w = (w - 36) / 2 if lado_a_lado else w - 24
+    n_h = min(n_w * 0.62, h - 24 if lado_a_lado else (h - 36) / 2)
+    n_w = min(n_w, n_h / 0.62)
+    total_w, total_h = (2 * n_w + 12, n_h) if lado_a_lado else (n_w, 2 * n_h + 12)
+    x0, y0 = (w - total_w) / 2, (h - total_h) / 2
+    for k, (nome, nivel) in enumerate(zip("LR", niveis)):
+        x = x0 + (n_w + 12) * k if lado_a_lado else x0
+        y = y0 if lado_a_lado else y0 + (n_h + 12) * k
+        mostrador_vu(cr, x, y, n_w, n_h, nivel, nome, cores)
+
+
+def mostrador_vu(cr, x, y, w, h, nivel, nome, cores):
+    face = mistura(cores["fundo"], cores["texto"], 0.07)
+    caixa_redonda(cr, x, y, w, h, max(4, h * 0.05))
+    cr.set_source_rgb(*face)
+    cr.fill_preserve()
+    cr.set_source_rgb(*cores["borda"])
+    cr.set_line_width(2)
+    cr.stroke()
+    cx, cy, r = x + w / 2, y + h * 1.02, h * 0.82
+    ini, fim = math.radians(-138), math.radians(-42)
+    angulo = lambda f: ini + (fim - ini) * f
+    zona = 0.72  # 0 VU: daqui para cima, o vermelho
+    cr.set_line_width(max(2, h * 0.022))
+    cr.set_source_rgb(*cores["texto"])
+    cr.arc(cx, cy, r, ini, angulo(zona))
+    cr.stroke()
+    cr.set_line_width(max(3, h * 0.045))
+    cr.set_source_rgb(*VERMELHO)
+    cr.arc(cx, cy, r, angulo(zona), fim)
+    cr.stroke()
+    cr.select_font_face("monospace", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD)
+    cr.set_font_size(max(9, h * 0.065))
+    for f, rotulo in ((0, "20"), (0.24, "10"), (0.48, "5"), (zona, "0"), (1, "+3")):
+        a = angulo(f)
+        cr.set_source_rgb(*(VERMELHO if f > zona else cores["texto"]))
+        cr.set_line_width(max(1, h * 0.012))
+        cr.move_to(cx + r * math.cos(a), cy + r * math.sin(a))
+        cr.line_to(cx + (r * 1.05) * math.cos(a), cy + (r * 1.05) * math.sin(a))
+        cr.stroke()
+        e = cr.text_extents(rotulo)
+        cr.move_to(cx + r * 1.14 * math.cos(a) - e.width / 2, cy + r * 1.14 * math.sin(a) + e.height / 2)
+        cr.show_text(rotulo)
+    cr.set_font_size(max(10, h * 0.09))
+    cr.set_source_rgb(*mistura(cores["fundo"], cores["texto"], 0.7))
+    rotulo = f"VU  {nome}"
+    e = cr.text_extents(rotulo)
+    cr.move_to(cx - e.width / 2, y + h * 0.93)
+    cr.show_text(rotulo)
+    # o ponteiro nasce fora do mostrador: recorta para não sair da caixa
+    cr.save()
+    caixa_redonda(cr, x + 1, y + 1, w - 2, h - 2, max(4, h * 0.05))
+    cr.clip()
+    a = angulo(min(max(nivel, 0), 1))
+    cr.set_source_rgb(*cores["texto"])
+    cr.set_line_width(max(1.5, h * 0.016))
+    cr.move_to(cx + r * 0.42 * math.cos(a), cy + r * 0.42 * math.sin(a))
+    cr.line_to(cx + r * 1.03 * math.cos(a), cy + r * 1.03 * math.sin(a))
+    cr.stroke()
+    cr.restore()
+
+
+def raios_fita(fr, minimo=0.32, maximo=1.0):
+    """Quanta fita há em cada bobina (a área do rolo é o que se conserva): a da esquerda esvazia."""
+    total = maximo ** 2 - minimo ** 2
+    fr = min(max(fr, 0), 1)
+    return (math.sqrt(minimo ** 2 + total * (1 - fr)), math.sqrt(minimo ** 2 + total * fr))
+
+
+def desenha_fita(cr, w, h, angulos, fr, cores):
+    """O gravador de rolo: duas bobinas, a fita passando pela cabeça embaixo, no meio."""
+    larg = min(w - 24, (h - 24) * 1.7)
+    R = larg * 0.235
+    cy, sep = (h - larg / 1.7) / 2 + R + 4, larg * 0.26
+    cx = w / 2
+    raios = raios_fita(fr)
+    cabeca_y = cy + R * 1.55
+    centros = ((cx - sep, cy), (cx + sep, cy))
+    # a fita: de cada rolo até a cabeça
+    cr.set_source_rgb(*mistura(cores["fundo"], cores["texto"], 0.55))
+    cr.set_line_width(max(1.5, R * 0.03))
+    for (x, y), raio, lado in zip(centros, raios, (-1, 1)):
+        cr.move_to(x + lado * R * raio, y)
+        cr.line_to(cx + lado * R * 0.45, cabeca_y)
+    cr.line_to(cx - R * 0.45, cabeca_y)
+    cr.stroke()
+    caixa_redonda(cr, cx - R * 0.26, cabeca_y - R * 0.05, R * 0.52, R * 0.2, 2)
+    cr.set_source_rgb(*VERMELHO)
+    cr.fill()
+    for (x, y), raio, ang in zip(centros, raios, angulos):
+        # a borda da bobina, o rolo de fita e o miolo
+        cr.arc(x, y, R, 0, 2 * math.pi)
+        cr.set_source_rgb(*mistura(cores["fundo"], cores["texto"], 0.08))
+        cr.fill_preserve()
+        cr.set_source_rgb(*cores["borda"])
+        cr.set_line_width(max(1.5, R * 0.025))
+        cr.stroke()
+        cr.arc(x, y, R * raio * 0.97, 0, 2 * math.pi)
+        cr.set_source_rgb(*mistura(cores["fundo"], cores["destaque"], 0.55))
+        cr.fill()
+        cr.arc(x, y, R * 0.3, 0, 2 * math.pi)
+        cr.set_source_rgb(*mistura(cores["fundo"], cores["texto"], 0.85))
+        cr.fill()
+        # os três raios do miolo: é por eles que se vê o giro
+        cr.set_source_rgb(*cores["fundo"])
+        cr.set_line_width(max(2, R * 0.05))
+        for k in range(3):
+            a = ang + k * 2 * math.pi / 3
+            cr.move_to(x + R * 0.09 * math.cos(a), y + R * 0.09 * math.sin(a))
+            cr.line_to(x + R * 0.27 * math.cos(a), y + R * 0.27 * math.sin(a))
+            cr.stroke()
+        cr.arc(x, y, R * 0.07, 0, 2 * math.pi)
+        cr.fill()
+
+
 class Conteudo(Gtk.Overlay):
     """Terminal embutido rodando a interface + a imagem da capa por cima."""
 
@@ -233,6 +375,15 @@ class Conteudo(Gtk.Overlay):
         self.add_overlay(self.vira)
         self.set_overlay_pass_through(self.vira, True)
         self.virada, self.lugar_vira, self.faces, self.vira_t0, self.vira_timer = None, None, None, 0, None
+        # os medidores de VU e as bobinas de fita, no lado do visual do player
+        self.quadro = Gtk.Box()  # sem janela própria do GDK: não tem como pegar os cliques
+        self.quadro.set_no_show_all(True)
+        self.quadro.connect("draw", self.desenha_painel)
+        self.quadro.connect("realize", sem_cliques)
+        self.add_overlay(self.quadro)
+        self.set_overlay_pass_through(self.quadro, True)
+        self.painel, self.lugar_painel, self.painel_timer = None, None, None
+        self.ponteiros, self.alvos, self.bobinas, self.t_painel = [0.0, 0.0], [0.0, 0.0], [0.0, 0.0], 0
         # por cima de tudo, a tela de CRT: linhas de varredura e uma faixa de luz descendo devagar
         self.crt_y, self.crt_nivel, self.crt_timer, self.crt_quadro = 0, None, None, 0
         self.crt = Gtk.Box()  # sem janela própria do GDK: não tem como pegar os cliques
@@ -331,6 +482,7 @@ class Conteudo(Gtk.Overlay):
         self.posiciona()
         self.posiciona_logo()
         self.recebe_virada(None)
+        self.recebe_painel(None)
         self.manda_janela("mini", None)
         GLib.io_add_watch(cliente.fileno(), GLib.IO_IN | GLib.IO_HUP | GLib.IO_ERR, self.recebe, cliente)
         self.manda_celula()
@@ -379,6 +531,10 @@ class Conteudo(Gtk.Overlay):
                 self.posiciona_logo()
             if "virada" in d:
                 self.recebe_virada(d["virada"])
+            if "painel" in d:
+                self.recebe_painel(d["painel"])
+            if "nivel" in d:
+                self.alvos = d["nivel"]
             if "crt" in d:
                 self.muda_crt(d["crt"] if d["crt"] in CRT_NIVEIS else None)
             if "mini" in d:
@@ -445,7 +601,7 @@ class Conteudo(Gtk.Overlay):
 
     def lugar_da_capa(self, _overlay, filho, ret):
         lugar = self.lugar if filho is self.imagem else self.lugar_logo if filho is self.disco \
-            else self.lugar_vira if filho is self.vira else None
+            else self.lugar_vira if filho is self.vira else self.lugar_painel if filho is self.quadro else None
         if not lugar:
             return False
         ret.x, ret.y, ret.width, ret.height = lugar
@@ -677,6 +833,57 @@ class Conteudo(Gtk.Overlay):
         cr.paint()
         return False
 
+    # ---------- medidores de VU e bobinas de fita ----------
+
+    def recebe_painel(self, p):
+        self.painel = p
+        if not p:
+            self.lugar_painel = None
+            self.quadro.hide()
+            if self.painel_timer is not None:
+                GLib.source_remove(self.painel_timer)
+                self.painel_timer = None
+            self.alvos = [0.0, 0.0]
+            return
+        cw, ch = self.term.get_char_width(), self.term.get_char_height()
+        pad = self.term.get_style_context().get_padding(Gtk.StateFlags.NORMAL)
+        lugar = (int(pad.left + p["x"] * cw), int(pad.top + p["y"] * ch), p["w"] * cw, p["h"] * ch)
+        self.quadro.show()
+        if lugar != self.lugar_painel:
+            self.lugar_painel = lugar
+            GLib.idle_add(lambda: self.queue_resize() or False)
+        if self.painel_timer is None:
+            self.t_painel = GLib.get_monotonic_time()
+            self.painel_timer = GLib.timeout_add(33, self.anda_painel)
+
+    def anda_painel(self):
+        agora = GLib.get_monotonic_time()
+        dt, self.t_painel = (agora - self.t_painel) / 1e6, agora
+        p = self.painel
+        alvos = self.alvos if p and p.get("gira") else [0.0, 0.0]  # pausado, o ponteiro volta ao repouso
+        # como um VU de verdade: o ponteiro leva uns 300 ms para chegar aonde o som está
+        passo = min(dt / 0.3 * 3, 1)
+        self.ponteiros = [a + (b - a) * passo for a, b in zip(self.ponteiros, alvos)]
+        if p and p.get("gira"):
+            raios = raios_fita(p.get("fr", 0))
+            self.bobinas = [(a + VEL_FITA * dt / r) % (2 * math.pi) for a, r in zip(self.bobinas, raios)]
+        self.quadro.queue_draw()
+        return True
+
+    def desenha_painel(self, area, cr):
+        p = self.painel
+        if not p:
+            return False
+        w, h = area.get_allocated_width(), area.get_allocated_height()
+        cores = {k: cor_cairo(v) for k, v in p["cores"].items()}
+        cr.set_source_rgb(*cores["fundo"])
+        cr.paint()
+        if p["tipo"] == "vu":
+            desenha_vu(cr, w, h, self.ponteiros, cores)
+        else:
+            desenha_fita(cr, w, h, self.bobinas, p.get("fr", 0), cores)
+        return False
+
     def escolhe_arquivo(self, pedido):
         topo = self.get_toplevel()
         pasta = pedido.get("pasta")
@@ -771,19 +978,29 @@ class Janela(Gtk.Window):
         self.set_decorated(False)  # a borda do ROKUON já emoldura
         GLib.timeout_add(self.ESPERA_MOLDURA, self.encolhe)
 
-    def volta_tamanho(self, normal):
-        if not self.medida_mini:  # não entrou no mini de novo nesse meio-tempo
+    def volta_tamanho(self, normal, tentativas=12):
+        if self.medida_mini:  # entrou no mini de novo nesse meio-tempo
+            return False
+        if tuple(self.get_size()) != tuple(normal[:2]) and tentativas:  # como no encolhe: confere
             self.resize(normal[0], normal[1])
-            if normal[2]:
-                GLib.timeout_add(120, lambda: self.maximize() or False)
+            GLib.timeout_add(100, self.volta_tamanho, normal, tentativas - 1)
+        elif normal[2]:
+            self.maximize()
         return False
 
-    def encolhe(self):
+    def encolhe(self, tentativas=12):
+        """Pede o tamanho do mini player e confere: a moldura pode demorar mais que a espera, e
+        um pedido feito antes disso se perde."""
         m, term = self.medida_mini, self.conteudo.term
-        if m:
-            pad = term.get_style_context().get_padding(Gtk.StateFlags.NORMAL)
-            self.resize(m["cols"] * term.get_char_width() + pad.left + pad.right,
-                        m["linhas"] * term.get_char_height() + pad.top + pad.bottom)
+        if not m:
+            return False
+        pad = term.get_style_context().get_padding(Gtk.StateFlags.NORMAL)
+        alvo = (m["cols"] * term.get_char_width() + pad.left + pad.right,
+                m["linhas"] * term.get_char_height() + pad.top + pad.bottom)
+        if tuple(self.get_size()) != alvo:
+            self.resize(*alvo)
+            if tentativas:
+                GLib.timeout_add(100, self.encolhe, tentativas - 1)
         return False
 
     def fechando(self, *_):

@@ -89,7 +89,10 @@ def familias_instaladas():
     return disco.plat.familias_fontes()
 ACOES_MENU = ("nova_pl", "importar", "importar_iso", "importar_mus")  # itens que fazem algo, sem página
 GRAVADO = "[bold #ffffff on #2a5db0]主[/] "  # 主 (dono): gravado por você com o ROKUON, um ícone azul reduzido
-VISUAIS = [("barras", tr("barras do áudio")), ("logo", tr("disco girando")), ("nada", tr("nenhuma"))]
+# o que o player mostra à direita: v troca, e cada tipo de disco lembra o seu
+VISUAIS = [("capa", tr("capa")), ("disco", tr("disco girando")), ("barras", tr("barras do áudio")),
+           ("cascata", tr("cascata")), ("notas", tr("créditos")), ("vu", tr("medidores VU")),
+           ("fita", tr("fita")), ("nada", tr("nenhuma"))]
 
 # painéis que se recolhem e mudam de largura (arrastando as divisórias); fica salvo na configuração
 LAYOUT = {"menu": None, "menu_oculto": False, "lista": None, "lista_oculta": False,
@@ -887,6 +890,109 @@ class Espectro(Widget):
         return saida
 
 
+class Cascata(Widget):
+    """O som descendo pela tela: cada linha é um instante, cada coluna uma frequência, a cor é a
+    força. Usa as mesmas medidas das barras; cada célula guarda dois instantes (meio-bloco)."""
+
+    def __init__(self, **kw):
+        super().__init__(**kw)
+        self.linhas, self.ultimo = [], 0.0
+
+    def recebe(self, v):
+        agora = time.monotonic()
+        if agora - self.ultimo < 0.09:  # as medidas chegam a cada 50 ms: é rápido demais para ler
+            return
+        self.ultimo = agora
+        self.linhas = [v] + self.linhas[:2 * max(self.size.height, 1) - 1]
+        self.refresh()
+
+    def render(self):
+        larg, alt = self.size
+        cores = self.app.cfg["cores"]
+        fundo, dest, texto = (Color.parse(cores[k]) for k in ("fundo", "destaque", "texto"))
+        tons = [fundo.blend(dest, k / 4).hex if k <= 4 else dest.blend(texto, (k - 4) / 4).hex for k in range(9)]
+
+        def tom(linha, x):
+            if not linha:
+                return tons[0]
+            return tons[min(8, round(linha[int(x * len(linha) / larg)] * 8))]
+        saida = Text(no_wrap=True)
+        for y in range(alt):
+            if y:
+                saida.append("\n")
+            cima = self.linhas[2 * y] if 2 * y < len(self.linhas) else None
+            baixo = self.linhas[2 * y + 1] if 2 * y + 1 < len(self.linhas) else None
+            for x in range(larg):
+                saida.append("▀", style=f"{tom(cima, x)} on {tom(baixo, x)}")
+        return saida
+
+
+class Medidores(Widget):
+    """Os medidores de VU. Na janela, ela desenha os ponteiros por cima; no terminal, em barras."""
+
+    def __init__(self, **kw):
+        super().__init__(**kw)
+        self.niveis = [0.0, 0.0]
+
+    def recebe(self, niveis):
+        self.niveis = niveis
+        self.refresh()
+
+    def render(self):
+        if self.app.ponte:
+            return Text("")
+        larg, alt = self.size
+        barra = max(8, larg - 8)
+        vermelho = int(barra * 0.8)
+        cores = self.app.cfg["cores"]
+        saida = Text(no_wrap=True)
+        saida.append("\n" * max(0, alt // 2 - 2))
+        for nome, nivel in zip("LR", self.niveis):
+            cheio = round(nivel * barra)
+            saida.append(f" {nome} ", style=cores["texto"])
+            saida.append("█" * min(cheio, vermelho), style=cores["texto"])
+            saida.append("█" * max(0, cheio - vermelho), style="#e0523f")
+            saida.append("░" * (barra - cheio) + "\n\n", style=cores["borda"])
+        return saida
+
+
+class Fita(Widget):
+    """As bobinas de fita. Na janela, ela desenha; no terminal, em caracteres: a fita passa de uma
+    bobina para a outra enquanto a faixa toca."""
+    GIROS = "|/-\\"
+
+    def __init__(self, **kw):
+        super().__init__(**kw)
+        self.k = 0
+
+    def on_mount(self):
+        self.set_interval(0.25, self._gira)
+
+    def _gira(self):
+        if self.display and not self.app.ponte and self.app.tocando:
+            self.k += 1
+            self.refresh()
+
+    def render(self):
+        app = self.app
+        if app.ponte:
+            return Text("")
+        larg, alt = self.size
+        dur = app.dur or 1
+        fr = min(app.seg / dur, 1) if dur else 0
+        cores = app.cfg["cores"]
+        giro = self.GIROS[self.k % 4]
+        tira = max(4, larg - 26)
+        andou = round(fr * tira)
+        arte = ["   .-----.    " + " " * tira + "   .-----.   ",
+                f"  /   {giro}   \\  " + " " * tira + f"  /   {giro}   \\  ",
+                "  \\       /--" + "═" * andou + "─" * (tira - andou) + "--\\       /  ",
+                "   '-----'    " + " " * tira + "   '-----'   "]
+        saida = Text("\n" * max(0, (alt - len(arte)) // 2), no_wrap=True)
+        saida.append("\n".join(x.center(larg) for x in arte), style=cores["texto"])
+        return saida
+
+
 def texto_celulas(celulas):
     """Células [caractere, frente, fundo] (capa ou logo em blocos) num texto do Rich."""
     t = Text(no_wrap=True)
@@ -1001,36 +1107,37 @@ class PaginaTocando(Vertical):
         self.app.ajusta_np()
 
     def compose(self) -> ComposeResult:
-        with Horizontal(id="np"):
+        with Vertical(id="np_esq"):
+            yield Static(id="np_titulo", classes="titulo")
+            yield Static(id="np_album", classes="nota")
+            yield Static(id="np_artista")
+            yield Label(id="np_fila_t", classes="nota")
+            yield OptionList(id="np_fila", classes="lista")
+            yield Static(id="np_creditos")
+        with Container(id="np_dir"):  # o visual: só um aparece por vez (Discos.mostra_visual)
             yield Capa(id="np_capa", classes="capa")
-            with Vertical(id="np_vlista"):  # vinil: as músicas do lado no lugar da capa
-                yield Label(id="np_vfila_t", classes="nota")
-                yield OptionList(id="np_vfila", classes="lista")
-            with Vertical(id="np_lado"):
-                yield Static(id="np_titulo", classes="titulo")
-                yield Static(id="np_album", classes="nota")
-                yield Static(id="np_artista")
+            yield LogoDisco(id="np_vinil")
+            yield Espectro(id="np_esp", classes="np_cheio")
+            yield Cascata(id="np_cascata", classes="np_cheio")
+            yield Medidores(id="np_vu", classes="np_cheio")
+            yield Fita(id="np_fita", classes="np_cheio")
+            with VerticalScroll(id="np_notas_caixa", classes="np_cheio"):
+                yield Static(id="np_notas")
+        with Vertical(id="np_deck"):  # a frente do aparelho: o visor, o tempo e as teclas
+            with Horizontal(id="np_deck_linha"):
                 yield Static(id="np_visor")  # o visor do videocassete
                 yield BarraTempo(total=100, show_percentage=False, show_eta=False, id="np_prog")
-                with Horizontal(id="np_mini_linha"):  # só no mini player: o que a fila e a tarefa diriam
-                    yield Static(id="np_a_seguir")
-                    yield Static(id="np_mini_tarefa")
-                with Horizontal(id="np_teclas"):
-                    yield Button("[ ◀◀ ]", id="np_ant")
-                    yield Button("[ ▶ ]", id="np_play")
-                    yield Button("[ ▮▮ ]", id="np_pausa")
-                    yield Button("[ ■ ]", id="np_stop")
-                    yield Button("[ ▶▶ ]", id="np_prox")
-                    yield Button(tr("random"), id="np_alea")
-                    yield Button(tr("[ mini ]"), id="np_mini")
-                yield Static(id="np_creditos")
-                with Container(id="np_vcaixa"):  # vinil: o disco girando, com a arte no selo
-                    yield LogoDisco(id="np_vinil")
-                with Container(id="np_visual"):
-                    yield Espectro(id="np_esp")
-                    yield LogoDisco(id="np_logo")
-                yield Label(id="np_fila_t", classes="nota")
-                yield OptionList(id="np_fila", classes="lista")
+            with Horizontal(id="np_mini_linha"):  # só no mini player: o que a fila e a tarefa diriam
+                yield Static(id="np_a_seguir")
+                yield Static(id="np_mini_tarefa")
+            with Horizontal(id="np_teclas"):
+                yield Button("[ ◀◀ ]", id="np_ant")
+                yield Button("[ ▶ ]", id="np_play")
+                yield Button("[ ▮▮ ]", id="np_pausa")
+                yield Button("[ ■ ]", id="np_stop")
+                yield Button("[ ▶▶ ]", id="np_prox")
+                yield Button(tr("random"), id="np_alea")
+                yield Button(tr("[ mini ]"), id="np_mini")
 
 
 class LogoAbertura(Capa, can_focus=False):
@@ -2083,14 +2190,17 @@ class Discos(App):
     #abertura_caixa { width: 100%; height: auto; }
     #abertura_texto { width: 100%; height: auto; margin-top: 1; text-align: center; }
 
-    #agora { padding: 1 2 0 2; }
-    #np { height: 1fr; }
-    #np_capa { margin-right: 4; }
-    #np_lado { width: 1fr; height: 1fr; }
+    #agora { layout: grid; grid-size: 2 2; grid-columns: 1fr 40; grid-rows: 1fr 6; grid-gutter: 0 3; padding: 1 2 0 2; }
+    #np_esq { height: 100%; }
+    #np_dir { height: 100%; align: center middle; }
+    .np_cheio { width: 100%; height: 100%; }
     #np_album { margin-top: 1; }
-    #np_visor { height: 3; border: double $borda; padding: 0 1; margin-top: 1; text-style: bold; }
-    #np_prog { width: 1fr; margin-top: 1; }
+    #np_deck { column-span: 2; height: 5; margin-top: 1; }
+    #np_deck_linha { height: 3; }
+    #np_visor { width: 56; height: 3; border: double $borda; padding: 0 1; text-style: bold; }
+    #np_prog { width: 1fr; margin: 1 0 0 2; }
     #np_prog Bar { width: 1fr; }
+    #np_mini { dock: right; margin-right: 0; }
     #np_teclas { height: 1; margin-top: 1; }
     #np_teclas Button { height: 1; min-width: 0; width: auto; border: none; padding: 0; margin-right: 2;
                         background: $background; color: $foreground; text-style: bold; }
@@ -2098,14 +2208,8 @@ class Discos(App):
     #np_teclas Button:focus { text-style: bold underline; }
     #np_teclas Button.ativa, #np_teclas Button.ativa:hover { background: $foreground; color: $background; }
     #np_creditos { height: auto; margin-top: 1; }
-    #np_visual { height: 8; margin-top: 1; }
-    #np_esp { width: 1fr; height: 100%; }
-    #np_logo { width: 16; height: 100%; }
     #np_fila_t { margin-top: 1; }
     #np_fila { height: 1fr; min-height: 3; text-wrap: nowrap; text-overflow: ellipsis; }
-    #np_vlista { display: none; height: 1fr; margin-right: 4; }
-    #np_vfila { height: 1fr; text-wrap: nowrap; text-overflow: ellipsis; }
-    #np_vcaixa { display: none; height: 1fr; margin-top: 1; align: center middle; }
     #np_vinil { width: 16; height: 8; }
     #menu { text-wrap: nowrap; text-overflow: ellipsis; }
     #fonte_lista { height: auto; max-height: 8; margin-bottom: 1; }
@@ -2116,15 +2220,19 @@ class Discos(App):
     Screen.mini Footer, Screen.mini Header, Screen.mini #tarefa, Screen.mini #div_menu { display: none; }
     Screen.mini #agora { padding: 0 1; }
     Screen.mini Toast { width: 46; max-width: 60%; padding: 0 1; margin: 0; }
-    Screen.mini #np_capa { margin-right: 2; }
+    Screen.mini #agora { grid-rows: 3 7; grid-gutter: 0 2; }
+    Screen.mini #np_esq { height: auto; }
+    Screen.mini #np_dir { row-span: 2; }
+    Screen.mini #np_deck { column-span: 1; height: 7; margin-top: 0; }
+    Screen.mini #np_deck_linha { layout: vertical; height: auto; }
+    Screen.mini #np_visor { width: 100%; }
+    Screen.mini #np_prog { margin: 0; }
     Screen.mini #np_album { margin-top: 0; }
     Screen.mini #np_album, Screen.mini #np_artista { height: 1; text-wrap: nowrap; text-overflow: ellipsis; }
-    Screen.mini #np_visor, Screen.mini #np_prog { margin-top: 0; }
     #np_mini_linha { display: none; height: 1; }
     Screen.mini #np_mini_linha { display: block; }
     #np_a_seguir { width: 1fr; color: $text-muted; text-wrap: nowrap; text-overflow: ellipsis; }
     #np_mini_tarefa { width: auto; margin-left: 2; color: $success; }
-    Screen.mini #np_vcaixa { dock: left; height: 100%; margin: 0 2 0 0; }
     #idioma_lista { height: auto; max-height: 8; }
     """
 
@@ -2164,16 +2272,19 @@ class Discos(App):
         self.lado_w = 30
         self.lay = {**LAYOUT, **self.cfg.get("layout", {})}
         self.videoteca = []
-        self.visual = self.cfg.get("visual") if self.cfg.get("visual") in dict(VISUAIS) else "barras"
+        self.visuais = {"cd": "capa", "vinil": "disco"}  # cada tipo de disco lembra o seu visual
+        self.visuais.update({k: v for k, v in (self.cfg.get("visuais") or {}).items()
+                             if k in self.visuais and v in dict(VISUAIS)})
+        self.np_alb, self._nivel = None, False
         self.np_aberto, self.np_tam, self.np_antes, self.np_faixa = False, None, None, None
         self.np_marca, self.np_opcoes, self.np_scan = None, [], None  # música do lado de vinil; o que cada linha da fila faz
         self.virada, self.quadros_vir, self._vir_enviada = None, {}, None  # o disco virando entre um lado e outro
         self._esp = (None, None)  # (motor, ligado): o que foi pedido ao motor
-        self.logo_tam, self.logo_quadros, self.logo_k, self._logo_enviado = None, {}, 0, None
+        self.logo_quadros, self._logo_enviado, self._painel_enviado = {}, None, None
         # o player de um vinil: lista à esquerda, o disco com a arte no selo girando à direita
         self.np_vinil_modo, self.np_selo, self.vinil_png, self.vinil_tam = False, None, {}, None
         self.vinil_k, self._vinil_mostrado = 0, None
-        self._logo_mostrado, self._menu_com_fila, self._larg_fila = None, False, 0
+        self._menu_com_fila, self._larg_fila = False, 0
         self.fase_scan, self.np_titulo_txt = 0, ""
         self.lista_auto = False  # lista de álbuns recolhida sozinha (fora dela, dentro de um álbum)
         self.dvd, self.tam_dvd = None, None
@@ -2413,7 +2524,6 @@ class Discos(App):
         if self.ponte:  # a barra da janela já mostra o nome: sem repetir logo abaixo
             self.screen_stack[0].query_one(Header).display = False
         self.liga_mpris()
-        self.set_interval(0.12, self.gira_logo)
         self.set_interval(0.12, self.gira_vinil)
         self.set_interval(0.08, self.anda_scan)
         self.set_interval(0.08, self.anda_virada)
@@ -4059,9 +4169,8 @@ class Discos(App):
             self._capa_enviada = estado
             self.ponte.manda(capa=estado)
         logo = None
-        lw = self.w("#np_logo")
         dv = self.w("#np_vinil")
-        if tela is self.screen_stack[0] and self.np_vinil_modo and not self.virada and visivel(dv):
+        if tela is self.screen_stack[0] and self.visual_np() == "disco" and not self.virada and visivel(dv):
             r = dv.content_region
             png = self.vinil_png.get(self.np_selo)
             if not png:
@@ -4069,10 +4178,17 @@ class Discos(App):
             elif r.width and r.height:
                 logo = {"x": r.x, "y": r.y, "w": r.width, "h": r.height, "gira": bool(self.fila) and self.tocando,
                         "arq": png[0], "brilho": png[1]}
-        elif tela is self.screen_stack[0] and self.visual == "logo" and visivel(lw):
-            r = lw.content_region
+        painel = None  # os medidores e as bobinas, que a janela desenha
+        v = self.visual_np()
+        if tela is self.screen_stack[0] and v in ("vu", "fita") and self.fila and visivel(self.w(f"#np_{v}")):
+            r = self.w(f"#np_{v}").content_region
+            dur = self.dur or self.fila.atual()["dur"]
             if r.width and r.height:
-                logo = {"x": r.x, "y": r.y, "w": r.width, "h": r.height, "gira": bool(self.fila) and self.tocando}
+                painel = {"tipo": v, "x": r.x, "y": r.y, "w": r.width, "h": r.height, "gira": self.tocando,
+                          "fr": round(min(self.seg / dur, 1), 3) if dur else 0, "cores": self.cfg["cores"]}
+        if painel != self._painel_enviado:
+            self._painel_enviado = painel
+            self.ponte.manda(painel=painel)
         if logo != self._logo_enviado:
             self._logo_enviado = logo
             self.ponte.manda(logo=logo)
@@ -4088,7 +4204,7 @@ class Discos(App):
                 self.tam_dvd = None
                 for p in self.paineis():
                     p.tam_capa = None
-                self.np_tam = self.logo_tam = self.vinil_tam = None
+                self.np_tam = self.vinil_tam = None
                 self.ajusta_layout()
                 if isinstance(self.screen, Abertura):
                     self.screen.ajusta()
@@ -4390,7 +4506,16 @@ class Discos(App):
                 self.depois_de_trocar()
         elif ev == "esp":
             if self.w("#paginas").current == "agora":
-                self.w("#np_esp", Espectro).recebe(d.get("v") or [])
+                alvo = "#np_cascata" if self.visual_np() == "cascata" else "#np_esp"
+                self.w(alvo).recebe(d.get("v") or [])
+        elif ev == "vu":
+            # a escala de um VU: o ponteiro sobe de -40 dB e chega ao fim em -6 dB
+            niveis = [min(max((db + 40) / 34, 0), 1) for db in d.get("rms") or []]
+            niveis = (niveis + niveis)[:2] if len(niveis) == 1 else niveis[:2]
+            if len(niveis) == 2 and self.visual_np() == "vu":
+                self.w("#np_vu").recebe(niveis)
+                if self.ponte:
+                    self.ponte.manda(nivel=niveis)
         elif ev == "disco_vinil":
             self.vinil_png[d.get("selo")] = (d["arq"], d["brilho"])
         elif ev == "logo":
@@ -4588,23 +4713,56 @@ class Discos(App):
             self.fecha_tela_tocando()
 
     def atualiza_espectro(self):
-        """O motor só mede o áudio com as barras à vista."""
-        quer = bool(self.fila) and self.visual == "barras" and self.w("#paginas").current == "agora" and not self.mini
-        if self.motor and self.motor.poll() is None and self._esp != (self.motor, quer):
-            self._esp = (self.motor, quer)
+        """O motor só mede o áudio com as barras, a cascata ou os medidores à vista."""
+        na_tela = bool(self.fila) and self.w("#paginas").current == "agora"
+        v = self.visual_np()
+        quer, vu = na_tela and v in ("barras", "cascata"), na_tela and v == "vu"
+        if self.motor and self.motor.poll() is None and self._esp != (self.motor, quer, vu):
+            self._esp = (self.motor, quer, vu)
             self.motor_cmd(c="espectro", liga=quer)
+            self.motor_cmd(c="niveis", liga=vu)
+
+    def tipo_np(self):
+        return "vinil" if self.np_vinil_modo else "cd"
+
+    def visual_np(self):
+        """O visual à mostra: o escolhido; o disco enquanto vira de lado; no mini player, só imagem."""
+        if self.virada or (self.mini and self.np_vinil_modo):
+            return "disco"
+        return "capa" if self.mini else self.visuais[self.tipo_np()]
 
     def action_troca_visual(self):
+        if self.mini:
+            return
         ids = [v for v, _ in VISUAIS]
-        self.visual = ids[(ids.index(self.visual) + 1) % len(ids)]
-        self.cfg["visual"] = self.visual
+        tipo = self.tipo_np()
+        self.visuais[tipo] = ids[(ids.index(self.visuais[tipo]) + 1) % len(ids)]
+        self.cfg["visuais"] = self.visuais
         grava_config(self.cfg)
+        self.np_tam, self._larg_fila = None, None
         self.ajusta_np()
+        self.atualiza_tela(tudo=True)
         self.atualiza_espectro()
-        self.notify(tr("visualização: {x}. v troca.", x=dict(VISUAIS)[self.visual]), timeout=3)
+        self.notify(tr("visualização: {x}. v troca.", x=dict(VISUAIS)[self.visuais[tipo]]), timeout=3)
+
+    def mostra_visual(self):
+        """Deixa à direita só o visual escolhido, e a lista e os créditos à esquerda."""
+        v = self.visual_np()
+        for nome, id_ in (("barras", "#np_esp"), ("cascata", "#np_cascata"), ("vu", "#np_vu"), ("fita", "#np_fita"),
+                          ("notas", "#np_notas_caixa"), ("disco", "#np_vinil")):
+            self.w(id_).display = v == nome
+        capa = self.w("#np_capa", Capa)
+        if v == "capa" and self.np_alb:
+            self.mostra_capa(capa, self.np_alb, self.np_tam)
+        else:
+            capa.alvo, capa.display = None, False
+        if v == "notas":
+            f = self.ficha_completa(self.np_alb) if self.np_alb else {"tem": False}
+            self.w("#np_notas").update(texto_ficha(f) if f.get("tem") else tr("sem créditos para este disco."))
+        self.w("#np_fila_t").display = self.w("#np_fila").display = not self.mini
 
     def ajusta_np(self):
-        """Capa do maior tamanho que cabe (até 45% da largura) e a caixa da visualização."""
+        """Os tamanhos do player: o lado do visual, a imagem do maior tamanho que cabe nele."""
         pag = self.w("#agora")
         if not visivel(pag):
             return
@@ -4615,72 +4773,43 @@ class Discos(App):
         if W < 20 or H < 6:
             return
         razao = self.razao or razao_celula()
-        linhas = min(H, 12 if self.mini else 40)
+        alto = H if self.mini else max(4, H - 6)  # sem o visor, o tempo e as teclas
+        limite = int(W * 0.45) if self.mini else max(24, int(W * 0.52))
+        nada = self.visual_np() == "nada"
+        linhas = min(alto, 12 if self.mini else 60)
         cols = round(linhas * razao)
-        if cols > W * 0.45:
-            cols = int(W * 0.45)
+        if cols > limite:
+            cols = limite
             linhas = round(cols / razao)
-        tam = (cols, linhas) if linhas >= 6 and cols >= 10 else None
-        alt_vis = max(3, min(10, H // 4))
-        caixa = self.w("#np_visual")
-        caixa.display = self.visual != "nada" and not self.np_vinil_modo and not self.mini
-        if self.np_vinil_modo:
-            self.w("#np_vlista").styles.width = max(30, int(W * 0.42))
-            vc = self.w("#np_vcaixa")
-            # no mini player o disco fica à esquerda, na altura toda, e a caixa tem o tamanho dele
-            vc.styles.width = min(round(H * razao), int(W * 0.45)) if self.mini else None
-            if self.mini or (vc.size.width and vc.size.height >= 4):
-                alt = H if self.mini else vc.size.height
-                larg = round(alt * razao)
-                largura_max = int(W * 0.45) if self.mini else vc.size.width
-                if larg > largura_max:
-                    larg = largura_max
-                    alt = max(4, round(larg / razao))
-                disco_ = self.w("#np_vinil", LogoDisco)
-                disco_.styles.width, disco_.styles.height = larg, alt
-                if (larg, alt) != self.vinil_tam:
-                    self.vinil_tam = (larg, alt)
-                    self.vinil_k, self._vinil_mostrado = 0, None
-                    disco_.update("")
-        caixa.styles.height = alt_vis
-        self.w("#np_esp").display = self.visual == "barras"
-        logo = self.w("#np_logo", LogoDisco)
-        logo.display = self.visual == "logo"
-        lado = (max(4, round(alt_vis * razao)), alt_vis)
-        logo.styles.width, logo.styles.height = lado
-        if lado != self.logo_tam:
-            self.logo_tam = lado
-            self.logo_k, self._logo_mostrado = 0, None
-            logo.update("")
-        larg_fila = self.lista_np().size.width
+        tam = (cols, linhas) if linhas >= 4 and cols >= 8 else None
+        # em número: uma coluna "auto" mediria o conteúdo, e as barras e os medidores não têm tamanho
+        lado = 0 if nada else cols if self.mini else limite
+        self.w("#np_dir").styles.width = lado
+        pag.styles.grid_columns = f"1fr {lado}"
+        if tam and tam != self.vinil_tam:
+            disco_ = self.w("#np_vinil", LogoDisco)
+            disco_.styles.width, disco_.styles.height = tam
+            self.vinil_tam = tam
+            self.vinil_k, self._vinil_mostrado = 0, None
+            disco_.update("")
+        larg_fila = self.w("#np_fila", OptionList).size.width
         if tam != self.np_tam or larg_fila != self._larg_fila:
             self.np_tam, self._larg_fila = tam, larg_fila
             self.atualiza_tela(tudo=True)
 
     def lista_np(self):
-        """A lista do player: à direita, embaixo; num vinil, à esquerda, no lugar da capa."""
-        return self.w("#np_vfila" if self.np_vinil_modo else "#np_fila", OptionList)
+        return self.w("#np_fila", OptionList)
 
     def lista_np_t(self):
-        return self.w("#np_vfila_t" if self.np_vinil_modo else "#np_fila_t")
+        return self.w("#np_fila_t")
 
     def aplica_modo_np(self, vinil):
         if vinil == self.np_vinil_modo:
             return
-        tinha_foco = self.focused is self.lista_np()
         self.np_vinil_modo = vinil
-        self.mostra_partes_np()
         self.np_tam, self._larg_fila = None, None
-        if tinha_foco:
-            self.lista_np().focus()
         self.call_after_refresh(self.ajusta_np)
 
-    def mostra_partes_np(self):
-        """O que aparece no player: a fila e a lista do vinil ficam de fora do mini player."""
-        vinil, mini = self.np_vinil_modo, self.mini
-        self.w("#np_vcaixa").display = vinil
-        self.w("#np_vlista").display = vinil and not mini
-        self.w("#np_fila_t").display = self.w("#np_fila").display = not vinil and not mini
 
     # ---------- o mini player ----------
 
@@ -4724,7 +4853,7 @@ class Discos(App):
         self.mini = liga
         self.screen_stack[0].set_class(liga, "mini")
         self.w("#np_mini", Button).label = "[ ▣ ]" if liga else tr("[ mini ]")
-        self.mostra_partes_np()
+        self.mostra_visual()
         self.w("#np_creditos").display = not liga and bool(self.w("#np_creditos").renderable)
         if self.ponte:
             self.ponte.manda(mini=dict(zip(("cols", "linhas"), self.MINI)) if liga else None)
@@ -4803,7 +4932,7 @@ class Discos(App):
 
     def gira_vinil(self):
         """No terminal, o disco do vinil gira trocando os quadros que o motor desenhou."""
-        if self.ponte or not self.np_vinil_modo or self.virada or not self.vinil_tam:
+        if self.ponte or self.visual_np() != "disco" or self.virada or not self.vinil_tam:
             return
         w = self.w("#np_vinil", LogoDisco)
         if not visivel(w):
@@ -4831,31 +4960,6 @@ class Discos(App):
             self._vinil_mostrado = (chave, self.vinil_k)
             w.update(texto_celulas(quadros[self.vinil_k % len(quadros)]))
 
-    def gira_logo(self):
-        """No terminal, o disco gira trocando os quadros em blocos que o motor desenhou."""
-        if self.ponte or self.visual != "logo" or not self.logo_tam or not LOGO:
-            return
-        logo = self.w("#np_logo", LogoDisco)
-        if not visivel(logo):
-            return
-        chave = (self.logo_tam, self.cfg["cores"]["fundo"])
-        quadros = self.logo_quadros.get(chave)
-        if quadros is None:
-            if ("pedindo", chave) not in self.logo_quadros:
-                self.n_capa += 1
-                self.logo_quadros[("pedindo", chave)] = True
-                self.logo_quadros[("pedido", self.n_capa)] = chave
-                larg, alt = chave[0]
-                self.motor_cmd(c="logo", id=self.n_capa, svg=str(LOGO), larg=larg, alt=alt,
-                               fundo=chave[1], modo=MODO_CAPA)
-            return
-        if not quadros:
-            return
-        if self.tocando:  # pausado, o disco para onde estava
-            self.logo_k = (self.logo_k + 1) % len(quadros)
-        if self._logo_mostrado != (chave, self.logo_k):
-            self._logo_mostrado = (chave, self.logo_k)
-            logo.update(texto_celulas(quadros[self.logo_k % len(quadros)]))
 
     def busca_fracao(self, fr):
         if self.fila:
@@ -4892,7 +4996,7 @@ class Discos(App):
         self.action_aleatorio()
         self.atualiza_tela(tudo=True)
 
-    @on(OptionList.OptionSelected, "#np_fila, #np_vfila")
+    @on(OptionList.OptionSelected, "#np_fila")
     def pula_para(self, e):
         if not self.fila or e.option_index >= len(self.np_opcoes):
             return
@@ -4948,23 +5052,19 @@ class Discos(App):
             self.w("#np_artista").update(escape(marcas[mi]["artista"] if mi is not None and marcas[mi]["artista"]
                                                 else dado(f["artista"])))
             alb = self.album_de(f)
-            capa = self.w("#np_capa", Capa)
             self.aplica_modo_np(bool(f.get("lado")))
-            if self.np_vinil_modo:  # a capa vai para o selo do disco que gira
-                capa.alvo, capa.display = None, False
-                self.np_selo = self.selo_de(alb)
-                if vir:
-                    vir["mostrado"] = None
-            elif alb:
-                self.mostra_capa(capa, alb, self.np_tam)
-            else:
-                capa.alvo, capa.display = None, False
+            self.np_alb, self.np_selo = alb, self.selo_de(alb)
+            if vir:
+                vir["mostrado"] = None
+            self.mostra_visual()
             cred = self.creditos_faixa(f, alb)[:5]
-            texto_cred = "\n".join(f"[dim]{ajusta(escape(minuscula(dado(p))), 14)}[/]{escape(v)}" for p, v in cred)
+            papeis = [escape(minuscula(dado(p))) for p, _ in cred]
+            col = max([14] + [cell_len(p) + 2 for p in papeis])  # o nome nunca encosta no papel
+            texto_cred = "\n".join(f"[dim]{ajusta(p, col)}[/]{escape(v)}" for p, (_, v) in zip(papeis, cred))
             if vir:
                 texto_cred = tr("o disco virou.  [b]▶[/b] toca o lado {x}", x=escape(vir['para']))
             self.w("#np_creditos").update(texto_cred)
-            self.w("#np_creditos").display = bool(texto_cred) and not self.mini
+            self.w("#np_creditos").display = bool(texto_cred) and not self.mini and self.visual_np() != "notas"
             alea = self.w("#np_alea", Button)
             alea.display = fila.modo == "playlist"
             alea.label = tr("random 入") if fila.aleatorio else tr("random 切")

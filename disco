@@ -3068,7 +3068,7 @@ def quadros_logo(svg, larg, alt, fundo, n=24, modo="sextantes", brilho=None):
 def cmd_motor(a):
     """Toca áudio e decodifica capas para a interface. Lê um comando JSON por linha no stdin:
     toca {uri, prox, n, seg, pausado}, prox {uri}, pausa, busca {seg}, volume {v}, para, capa {id, arq, larg, alt},
-    espectro {liga}, logo {id, svg, larg, alt, fundo, brilho}, virada {id, de, para, larg, alt, fundo},
+    espectro {liga}, niveis {liga}, logo {id, svg, larg, alt, fundo, brilho}, virada {id, de, para, larg, alt, fundo},
     disco_vinil {id, selo} (o disco do vinil com a arte no selo: devolve os PNGs).
     Escreve eventos: pos, trocou (passou sozinho para a próxima), fim, erro, capa e, com o
     espectro ligado, esp {v}: o nível de cada faixa de frequência, de 0 a 1, dos graves aos agudos."""
@@ -3094,7 +3094,22 @@ def cmd_motor(a):
         for nome, valor in (("bands", ESP_BANDAS), ("threshold", ESP_PISO), ("interval", 50 * Gst.MSECOND),
                             ("post-messages", False), ("message-magnitude", True)):
             espectro.set_property(nome, valor)
-        pb.set_property("audio-filter", espectro)
+    nivel = Gst.ElementFactory.make("level", None)  # os ponteiros de VU, no player: esquerda e direita
+    if nivel is not None:
+        nivel.set_property("interval", 50 * Gst.MSECOND)
+        nivel.set_property("post-messages", False)
+    if espectro is not None and nivel is not None:
+        filtro = Gst.Bin.new("filtro")
+        conversor = Gst.ElementFactory.make("audioconvert", None)  # os dois não aceitam os mesmos formatos
+        for elemento in (espectro, conversor, nivel):
+            filtro.add(elemento)
+        espectro.link(conversor)
+        conversor.link(nivel)
+        filtro.add_pad(Gst.GhostPad.new("sink", espectro.get_static_pad("sink")))
+        filtro.add_pad(Gst.GhostPad.new("src", nivel.get_static_pad("src")))
+        pb.set_property("audio-filter", filtro)
+    elif espectro is not None or nivel is not None:
+        pb.set_property("audio-filter", espectro or nivel)
     trava = threading.Lock()
     estado = {"prox": None, "trocando": False, "buf": b"", "n": None, "grupos": None}
     laco = GLib.MainLoop()
@@ -3143,6 +3158,10 @@ def cmd_motor(a):
             s = m.get_structure()
             if s is not None and s.get_name() == "spectrum":
                 mede(s)
+            elif s is not None and s.get_name() == "level":
+                achou = re.search(r"rms=\(GValueArray\)< *([^>]*?) *>", s.to_string())  # como no mede
+                if achou:
+                    evento("vu", rms=[round(float(x), 1) for x in achou[1].split(",")])
         elif m.type == Gst.MessageType.STREAM_START:
             with trava:
                 trocou, estado["trocando"] = estado["trocando"], False
@@ -3224,6 +3243,8 @@ def cmd_motor(a):
             evento("virada", id=c.get("id"), quadros=q)
         elif acao == "espectro" and espectro is not None:
             espectro.set_property("post-messages", bool(c.get("liga")))
+        elif acao == "niveis" and nivel is not None:
+            nivel.set_property("post-messages", bool(c.get("liga")))
 
     def entrada(_, cond):
         bloco = os.read(0, 65536) if cond & GLib.IO_IN else b""

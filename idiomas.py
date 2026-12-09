@@ -130,6 +130,11 @@ TEXTOS = {
     "volume: {n}%": ("volume: {n}%", "音量: {n}%"),
     "vol {n}": ("vol {n}", "音量 {n}"),
     "a seguir: {x}": ("next: {x}", "次: {x}"),
+    "cascata": ("waterfall", "ウォーターフォール"),
+    "créditos": ("credits", "クレジット"),
+    "medidores VU": ("VU meters", "VUメーター"),
+    "fita": ("tape reels", "テープリール"),
+    "sem créditos para este disco.": ("no credits for this disc.", "このディスクのクレジットはありません。"),
     "nada tocando.": ("nothing is playing.", "再生中の曲はありません。"),
     # capa e painéis
     "[dim]↑ inserir capa[/]": ("[dim]↑ add cover[/]", "[dim]↑ ジャケットを追加[/]"),
