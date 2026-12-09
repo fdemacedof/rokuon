@@ -1378,7 +1378,8 @@ class PainelVideo(Vertical):
                     yield Button("remover", id="b_remover_video")
 
 
-ORIGEM_EDICAO = {"musicbrainz": "MusicBrainz", "wikipedia": "Wikipédia", "lida": "lido da foto", "manual": "à mão"}
+ORIGEM_EDICAO = {"musicbrainz": "MusicBrainz", "wikipedia": "Wikipédia", "discogs": "Discogs", "lida": "lido da foto",
+                 "manual": "à mão"}
 
 
 def sem_dados(alb):
@@ -5310,8 +5311,11 @@ class Discos(App):
     @on(Select.Changed, "#v_qualidade")
     def troca_qualidade(self, e):
         if isinstance(e.value, str):
-            self.cfg["vinil_qualidade"] = e.value
-            grava_config(self.cfg)
+            ent = self.entrada_vinil()
+            # numa entrada provisória (a escolhida está desligada), a qualidade salva também fica
+            if ent and ent["id"] == self.cfg.get("vinil_entrada"):
+                self.cfg["vinil_qualidade"] = e.value
+                grava_config(self.cfg)
             self.reinicia_medidor()
 
     @on(Checkbox.Changed, "#v_subsonico")
@@ -5601,7 +5605,7 @@ class Discos(App):
             return
         self.lendo_foto = True
         self.atualiza_vinil()
-        self.notify("lendo a foto e procurando no MusicBrainz…")
+        self.notify("lendo a foto e procurando no MusicBrainz, no Discogs e na Wikipédia…")
         self.le_foto_vinil(fotos[:disco.MAX_FOTOS])
 
     @work(thread=True, group="foto")
@@ -5619,13 +5623,20 @@ class Discos(App):
         self.vin["edicoes"] = ev["edicoes"]
         sel = self.w("#v_edicao", Select)
         sel.set_options([(" ".join(f"{x['artista']} - {x['album']} {x['data']} {x.get('pais', '')}".split())
-                          + (f" · {ORIGEM_EDICAO[x['foto']]}" if x.get("foto") in ("lida", "wikipedia") else ""), k)
+                          + f" · {ORIGEM_EDICAO.get(x['foto'], x['foto'])}"
+                          + "".join(f" + {o}" for o in x.get("completada") or []), k)
                          for k, x in enumerate(self.vin["edicoes"])])
         self.w("#v_linha_edicao").display = True
         sel.value = 0
-        achadas = sum(1 for x in self.vin["edicoes"] if x["id"])
-        self.notify(f"{achadas} ediç{'ões' if achadas != 1 else 'ão'} em vinil no MusicBrainz." if achadas else
-                    "o MusicBrainz não tem este disco: a ficha ficou com o que a foto mostra.", timeout=8)
+        conta = {}
+        for x in self.vin["edicoes"]:
+            if x["foto"] != "lida":
+                conta[x["foto"]] = conta.get(x["foto"], 0) + 1
+        achadas = ", ".join(f"{n} no {ORIGEM_EDICAO[o]}" if o != "wikipedia" else f"{n} na Wikipédia"
+                            for o, n in conta.items())
+        total = sum(conta.values())
+        self.notify(f"{total} ediç{'ões' if total != 1 else 'ão'} em vinil: {achadas}." if total else
+                    "nenhuma edição achada: a ficha ficou com o que a foto mostra.", timeout=8)
 
     @on(Select.Changed, "#v_edicao")
     def troca_edicao_vinil(self, e):
@@ -5692,7 +5703,8 @@ class Discos(App):
         ficha = {"artista": self.w("#v_artista").value.strip() or "Artista desconhecido",
                  "album": self.w("#v_album").value.strip() or "Disco sem nome",
                  "ano": self.w("#v_ano").value.strip(), "mbid": ed.get("id"), "selo": ed.get("selo", ""),
-                 "catalogo": ed.get("catalogo", ""), "cortar": True,
+                 "catalogo": ed.get("catalogo", ""), "cortar": True, "creditos": ed.get("creditos"),
+                 "fonte": ed.get("fonte") or ed.get("url"), "capa_url": ed.get("capa_url"),
                  "lados": [{"lado": x, "arq": grav[x]["arq"], "faixas": lados.get(x, [])} for x in letras]}
         faltam = [x for x in self.letras_vinil() if x not in grav]
         arq = Path(self.vin["sessao"]) / "ficha.json"

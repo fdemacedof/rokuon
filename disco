@@ -1426,7 +1426,27 @@ def cmd_finaliza_vinil(a):
         shutil.copyfile(d["capa"], pasta / f"cover{ext}")
     elif d.get("mbid") and not (pasta / "cover.jpg").exists():
         baixa_capa_mb(d["mbid"], pasta / "cover.jpg")  # a capa da edição, no Cover Art Archive
+    if d.get("capa_url") and not any((pasta / f"cover{e}").exists() for e in (".jpg", ".png")):
+        baixa_url(d["capa_url"], pasta / "cover")  # a do Discogs ou da Wikipédia
+    grava_creditos_vinil(d, pasta, [lado["lado"] for _, lado, *_ in planos])
     termina(f"{len(planos)} lado{'s' * (len(planos) != 1)} no catálogo.", pasta)
+
+
+def grava_creditos_vinil(d, pasta, letras):
+    """Os créditos achados no Discogs ou na Wikipédia vão para a ficha do disco em fichas/ (a mesma em
+    que se escreve à mão: um lado é uma faixa). Se essa ficha já existe, ela fica como está."""
+    cred = d.get("creditos") or {}
+    lados = {f"{k:02d}": cred["lados"][x] for k, x in enumerate(letras, 1) if (cred.get("lados") or {}).get(x)}
+    if not cred.get("geral") and not lados:
+        return
+    arq = DADOS / "fichas" / f"{nome_seguro(d.get('mbid') or pasta.name)}.json"
+    if arq.exists():
+        return
+    arq.parent.mkdir(parents=True, exist_ok=True)
+    arq.write_text(json.dumps({"versao": 1, "album": d["album"], "artista": d["artista"], "mbid": d.get("mbid"),
+                               "discid": None, "atualizado": time.strftime("%Y-%m-%dT%H:%M:%S"),
+                               "fonte": d.get("fonte") or "", "geral": cred.get("geral") or [], "faixas": lados},
+                              ensure_ascii=False, indent=1))
 
 
 # ---------- ficha técnica (créditos do MusicBrainz) ----------
@@ -1989,9 +2009,16 @@ def segundos(v):
 def faixas_wiki(texto):
     """As faixas das predefinições Tracklist (en) e Lista de faixas (pt), uma depois da outra
     (lado A, lado B...): [(título, autores, segundos ou None, intérprete)]."""
-    faixas = []
+    return [f for _, fx in listas_wiki(texto) for f in fx]
+
+
+def listas_wiki(texto):
+    """Cada lista de faixas da página: [(cabeçalho, [(título, autores, segundos ou None, intérprete)])]."""
+    listas = []
     for miolo in predefinicoes(texto, {"tracklist", "track listing", "lista de faixas"}):
         p = parametros(miolo)
+        faixas = []
+        listas.append((texto_wiki(p.get("headline") or p.get("topo") or p.get("título") or p.get("titulo") or ""), faixas))
         # a coluna extra, quando é a de quem canta ou toca (coletâneas): o artista da faixa
         interprete = re.search(r"intérprete|interprete|performer|artist", p.get("coluna_extra") or
                                p.get("extra_column") or "", re.I)
@@ -2001,10 +2028,11 @@ def faixas_wiki(texto):
                 break
             autores = [texto_wiki(p.get(f"{k}{n}") or "") for k in
                        ("writer", "escritor", "autor", "compositor", "music", "música", "lyrics", "letra")]
-            autores = ", ".join(dict.fromkeys(a for a in autores if a))
+            autores = ", ".join(dict.fromkeys(n.strip() for a in autores for n in re.split(r",|\s+e\s+|\s+and\s+|\s*&\s*", a)
+                                              if n.strip()))
             faixas.append((titulo, autores, segundos(p.get(f"length{n}") or p.get(f"duração{n}") or ""),
                            texto_wiki(p.get(f"extra{n}") or "") if interprete else ""))
-    return faixas
+    return [x for x in listas if x[1]]
 
 
 def infobox_wiki(texto):
@@ -2188,7 +2216,408 @@ def busca_vinil_por_foto(arqs):
                         "data": rel.get("date", ""), "pais": rel.get("country", ""),
                         "selo": (info.get("label") or {}).get("name", ""), "catalogo": info.get("catalog-number") or "",
                         "foto": "musicbrainz", **lados_mb(rel)})
-    return lido, edicoes + [edicao_vinil_lida(lido)]
+    outras = []
+    if chave_discogs():
+        avisa("procurando no Discogs...")
+        outras += busca_discogs(lido)
+    if lido.get("album"):
+        avisa("procurando na Wikipédia...")
+        outras += busca_wiki_vinil(lido)
+    for e in edicoes:  # o que o MusicBrainz não tem (ano, músicas de um lado, créditos) vem das outras
+        completa_vinil(e, outras)
+    return lido, edicoes + outras + [edicao_vinil_lida(lido)]
+
+
+# ---------- Discogs: edições em vinil, com as músicas por lado e os créditos ----------
+
+API_DISCOGS = "https://api.discogs.com/"
+AGENTE_DISCOGS = "rokuon/1.1 +https://github.com/fdemacedof/rokuon"
+ENV_ROKUON = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "rokuon" / ".env"
+
+
+def chave_discogs():
+    """O cabeçalho Authorization do Discogs, das variáveis de ambiente ou de ~/.config/rokuon/.env:
+    DISCOGS_KEY (ou DISCOGS_TOKEN) e DISCOGS_SECRET de um app, ou só DISCOGS_TOKEN pessoal. A busca
+    do Discogs não funciona sem; sem chave, None."""
+    env = {}
+    try:
+        for linha in ENV_ROKUON.read_text().splitlines():
+            k, sep, v = linha.partition("=")
+            if sep and not k.lstrip().startswith("#"):
+                env[k.strip().removeprefix("export ").strip()] = v.strip().strip("'\"")
+    except OSError:
+        pass
+    pega = lambda k: os.environ.get(k) or env.get(k) or ""
+    chave, segredo = pega("DISCOGS_KEY") or pega("DISCOGS_TOKEN"), pega("DISCOGS_SECRET")
+    if chave and segredo:
+        return f"Discogs key={chave}, secret={segredo}"
+    return f"Discogs token={chave}" if chave else None
+
+
+def pede_discogs(caminho, **params):
+    """GET na API do Discogs: o JSON, ou None se não deu (o limite é de 60 consultas por minuto)."""
+    url = API_DISCOGS + caminho + ("?" + urllib.parse.urlencode(params) if params else "")
+    cab = {"User-Agent": AGENTE_DISCOGS}
+    if chave_discogs():
+        cab["Authorization"] = chave_discogs()
+    for tentativa in range(2):
+        try:
+            with urllib.request.urlopen(urllib.request.Request(url, headers=cab), timeout=20) as r:
+                return json.load(r)
+        except urllib.error.HTTPError as e:
+            if e.code != 429 or tentativa:
+                return None
+            time.sleep(3)  # passou do limite: espera e tenta uma vez mais
+        except (OSError, ValueError):
+            return None
+    return None
+
+
+def nome_discogs(nome):
+    """'Marco Polo (21)' -> 'Marco Polo': o número só separa homônimos no Discogs."""
+    return re.sub(r"\s+\(\d+\)$", "", (nome or "").strip())
+
+
+def artistas_discogs(artistas):
+    """Os artistas de um release ou de uma faixa num nome só; colaborações com ' & ', como no MusicBrainz."""
+    nomes = []
+    for k, a in enumerate(artistas or []):
+        n = nome_discogs(a.get("name"))
+        if n.casefold() == "various":
+            n = "Vários"
+        nomes.append(n)
+        juncao = (a.get("join") or "").strip()
+        if k < len(artistas) - 1:
+            nomes.append(", " if juncao == "," else " & ")
+    return "".join(nomes).strip()
+
+
+def data_discogs(rel):
+    """'1979-00-00' -> '1979'; '1979-03-00' -> '1979-03'."""
+    data = re.sub(r"(-00)+$", "", str(rel.get("released") or ""))
+    return data if re.match(r"(19|20)\d\d", data) else str(rel.get("year") or "")
+
+
+PAPEIS_DISCOGS = {
+    "written-by": "Composição", "composed by": "Composição", "music by": "Música", "lyrics by": "Letra",
+    "words by": "Letra", "songwriter": "Composição", "arranged by": "Arranjo", "orchestrated by": "Orquestração",
+    "conductor": "Regência", "orchestra": "Orquestra", "ensemble": "Conjunto", "choir": "Coro",
+    "chorus master": "Regência do coro", "concertmaster": "Spalla", "leader": "Spalla", "soloist": "Solista",
+    "vocals": "Voz", "lead vocals": "Voz", "backing vocals": "Vocais de apoio", "chorus": "Coro",
+    "performer": "Intérprete", "featuring": "Participação", "producer": "Produção",
+    "executive-producer": "Produção executiva", "co-producer": "Coprodução", "directed by": "Direção",
+    "musical director": "Direção musical", "recorded by": "Gravação", "engineer": "Engenharia de som",
+    "recording engineer": "Gravação", "mixed by": "Mixagem", "mastered by": "Masterização",
+    "lacquer cut by": "Corte do acetato", "remastered by": "Remasterização", "edited by": "Edição",
+    "art direction": "Direção de arte", "artwork": "Arte", "artwork by": "Arte", "design": "Projeto gráfico",
+    "layout": "Projeto gráfico", "cover": "Capa", "illustration": "Ilustração", "photography by": "Fotografia",
+    "liner notes": "Texto do encarte", "coordinator": "Coordenação", "music director": "Direção musical",
+    "logo": "Logotipo", "photography": "Fotografia", "photos by": "Fotografia", "sleeve notes": "Texto do encarte",
+    "compiled by": "Seleção", "words and music by": "Composição", "tape": "Fita", "effects": "Efeitos", "technician": "Técnico",
+    "programmed by": "Programação", "remix": "Remix", "keyboards": "Teclados", "synthesizer": "Sintetizador",
+    "electric guitar": "Guitarra", "guitar": "Guitarra", "acoustic guitar": "Violão", "12-string acoustic guitar":
+    "Violão de 12 cordas", "7-string acoustic guitar": "Violão de 7 cordas", "7-string guitar": "Violão de 7 cordas",
+    "bass": "Baixo", "electric bass": "Baixo elétrico", "acoustic bass": "Contrabaixo", "drums": "Bateria",
+    "percussion": "Percussão", "bongos": "Bongô", "congas": "Congas", "surdo": "Surdo", "tamborim": "Tamborim",
+    "baritone saxophone": "Sax barítono", "alto saxophone": "Sax alto", "tenor saxophone": "Sax tenor",
+    "soprano saxophone": "Sax soprano", "brass": "Metais", "horns": "Metais", "woodwind": "Madeiras",
+    "strings": "Cordas", "electric piano": "Piano elétrico", "flugelhorn": "Flugelhorn", "french horn": "Trompa",
+    "timpani": "Tímpanos", "berimbau": "Berimbau", "agogô": "Agogô", "cuíca": "Cuíca",
+}
+
+
+def papel_discogs(papel):
+    """'Arranged By [Base]' -> 'Arranjo (base)'; '7-string Acoustic Guitar' -> 'Violão de 7 cordas'.
+    O que não está na lista fica como o Discogs escreve."""
+    m = re.fullmatch(r"\s*(.*?)\s*(?:\[(.*)\])?\s*", papel)
+    nome, extra = m[1], (m[2] or "").strip()
+    chave = nome.casefold()
+    pt = PAPEIS_DISCOGS.get(chave) or (INSTRUMENTOS.get(chave) or "").capitalize() or nome
+    return f"{pt} ({extra.casefold()})" if extra else pt
+
+
+def papeis_discogs(texto):
+    """'Acoustic Guitar, Arranged By [Strings, Horns]' -> os papéis, separados só pelas vírgulas de fora dos colchetes."""
+    partes, prof, ini = [], 0, 0
+    for k, c in enumerate(texto):
+        prof += (c == "[") - (c == "]")
+        if c == "," and prof <= 0:
+            partes.append(texto[ini:k])
+            ini = k + 1
+    partes.append(texto[ini:])
+    return [papel_discogs(p) for p in partes if p.strip()]
+
+
+def faixas_do_credito(escopo, posicoes):
+    """As posições a que um crédito vale: 'A2, A6', 'A1 to A4', 'A1-A3', 'all except A1', 'B'.
+    Vazio: o disco inteiro (lista vazia)."""
+    escopo = (escopo or "").strip()
+    if not escopo:
+        return []
+    exceto = re.match(r"(?i)all\s+(?:tracks\s+)?except\s+(.*)", escopo)
+    alvo = exceto[1] if exceto else escopo
+    sel = []
+    for parte in re.split(r"\s*,\s*|\s+and\s+|\s*&\s*", alvo):
+        faixa = re.split(r"\s+to\s+|\s*-\s*", parte.strip(), maxsplit=1)
+        if len(faixa) == 2 and faixa[0] in posicoes and faixa[1] in posicoes:
+            i, j = posicoes.index(faixa[0]), posicoes.index(faixa[1])
+            sel += posicoes[min(i, j):max(i, j) + 1]
+        elif parte.strip().upper() in posicoes:
+            sel.append(parte.strip().upper())
+        elif re.fullmatch(r"[A-Z]", parte.strip().upper()):  # um lado inteiro
+            sel += [p for p in posicoes if p.startswith(parte.strip().upper())]
+    if exceto:
+        sel = [p for p in posicoes if p not in sel]
+    return list(dict.fromkeys(sel)) or (posicoes if exceto else [])
+
+
+def faixas_discogs(rel):
+    """A lista de faixas do release, sem cabeçalhos; as partes de uma obra (index) entram uma a uma:
+    [{pos, titulo, artista, dur, cred: [(papel, nome)]}]."""
+    saida = []
+
+    def entra(t, de=None):
+        pos = re.sub(r"\s+", "", t.get("position") or "").upper()
+        pos += "1" if re.fullmatch(r"[A-Z]", pos) else ""  # o lado de uma faixa só: "A" -> "A1"
+        artista = artistas_discogs(t.get("artists") or (de or {}).get("artists"))
+        cred = [(p, nome_discogs(c.get("name"))) for c in (t.get("extraartists") or []) + ((de or {}).get("extraartists") or [])
+                for p in papeis_discogs(c.get("role") or "")]
+        saida.append({"pos": pos, "titulo": " ".join((t.get("title") or "").split()), "artista": artista,
+                      "dur": segundos(t.get("duration") or "") or None, "cred": cred})
+    for t in rel.get("tracklist") or []:
+        if t.get("type_") == "heading":
+            continue
+        if t.get("type_") == "index" and t.get("sub_tracks"):
+            for s in t["sub_tracks"]:
+                entra(s, t)
+        else:
+            entra(t)
+    return [f for f in saida if f["titulo"]]
+
+
+def partes_discogs(faixas):
+    """Como lados_mb: {"lados": {A: [...]}} pelas posições com letra (A1, B2, A, C3a); sem letras,
+    {"discos": [[...]]}, divididos pelo prefixo 1-, 2- quando há."""
+    lados, discos = {}, {}
+    for f in faixas:
+        m = re.match(r"([A-Z])(\d*)", f["pos"])
+        if m and all(re.match(r"[A-Z]", x["pos"]) for x in faixas):
+            lados.setdefault(m[1], []).append(f)
+        else:
+            d = re.match(r"(\d+)[-.]", f["pos"])
+            discos.setdefault(int(d[1]) if d else 1, []).append(f)
+    tira = lambda fx: [{k: v for k, v in f.items() if k != "cred"} for f in fx]
+    if lados:
+        return {"lados": {k: tira(v) for k, v in sorted(lados.items())}}
+    return {"discos": [tira(v) for _, v in sorted(discos.items())]}
+
+
+def junta_pares(pares):
+    """[(papel, nome)] -> [[papel, 'nome1, nome2']], na ordem em que aparecem."""
+    saida = {}
+    for p, n in pares:
+        if n and n not in saida.setdefault(p, []):
+            saida[p].append(n)
+    return [[p, ", ".join(ns)] for p, ns in saida.items()]
+
+
+def creditos_discogs(rel, faixas):
+    """A ficha técnica do release: {"geral": [[papel, nomes]], "lados": {A: [[papel, nomes], ["A1 papel", nomes]]}}.
+    Um crédito que vale para o disco todo vai para o geral; para um lado inteiro, entra uma vez no
+    lado; senão, na frente de cada música, com a posição."""
+    posicoes = [f["pos"] for f in faixas]
+    onde = {}  # (papel, nome) -> posições ([] = o disco todo), na ordem em que aparecem
+    for c in rel.get("extraartists") or []:
+        alvo = faixas_do_credito(c.get("tracks"), posicoes)
+        for p in papeis_discogs(c.get("role") or ""):
+            onde.setdefault((p, nome_discogs(c.get("name"))), []).extend(alvo or posicoes)
+    for f in faixas:
+        for p, n in f["cred"]:
+            onde.setdefault((p, n), []).append(f["pos"])
+    lado = lambda pos: pos[:1] if re.match(r"[A-Z]", pos) else ""
+    letras = {}
+    for pos in posicoes:
+        letras.setdefault(lado(pos), []).append(pos)
+    geral, por_lado = [], {}
+    for (p, n), ps in onde.items():
+        ps = set(ps)
+        if not n:
+            continue
+        if ps >= set(posicoes):
+            geral.append((p, n))
+            continue
+        for letra, todas in letras.items():
+            if letra and set(todas) <= ps:
+                por_lado.setdefault(letra, []).append((p, n))  # o lado inteiro
+            else:
+                por_lado.setdefault(letra, []).extend((f"{pos} {p}".strip(), n) for pos in todas if pos in ps)
+    ordem = {pos: k for k, pos in enumerate(posicoes)}
+    chave = lambda par: (ordem.get(par[0].split(" ", 1)[0], -1) if re.match(r"[A-Z]\d", par[0]) else -1)
+    return {"geral": junta_pares(geral),
+            "lados": {k: junta_pares(sorted(v, key=chave)) for k, v in sorted(por_lado.items()) if v}}
+
+
+def edicao_discogs(rel):
+    """O release do Discogs como as edições da busca por foto (com os créditos e a capa)."""
+    faixas = faixas_discogs(rel)
+    label = (rel.get("labels") or [{}])[0]
+    imagens = rel.get("images") or []
+    capa = next((i.get("uri") for i in imagens if i.get("type") == "primary"), None) or \
+        (imagens[0].get("uri") if imagens else None)
+    return {"id": None, "discogs": rel.get("id"), "artista": artistas_discogs(rel.get("artists")) or "Artista desconhecido",
+            "album": " ".join((rel.get("title") or "").split()), "data": data_discogs(rel),
+            "pais": rel.get("country") or "", "selo": nome_discogs(label.get("name")),
+            "catalogo": "" if (label.get("catno") or "").casefold() == "none" else label.get("catno") or "",
+            "foto": "discogs", "url": rel.get("uri") or f"https://www.discogs.com/release/{rel.get('id')}",
+            "capa_url": capa, "creditos": creditos_discogs(rel, faixas), **partes_discogs(faixas)}
+
+
+def busca_discogs(lido, limite=3):
+    """Edições em vinil do Discogs que podem ser a das fotos: pelo código de barras, pelo catálogo e
+    pelo título e artista, com pontos como no MusicBrainz. As melhores primeiro."""
+    buscas = []
+    if lido.get("codigo_barras"):
+        buscas.append(({"barcode": lido["codigo_barras"]}, 100))
+    if lido.get("catalogo"):
+        buscas.append(({"catno": lido["catalogo"]}, 40))
+    if lido.get("album"):
+        q = {"release_title": lido["album"]}
+        if lido.get("artista") and lido["artista"].casefold() not in ("vários", "varios", "various"):
+            q["artist"] = lido["artista"]
+        buscas.append((q, 0))
+    pontos, album = {}, simples(lido.get("album", ""))
+    so_num = lambda c: re.sub(r"\W", "", (c or "").casefold())
+    for q, bonus in buscas:
+        d = pede_discogs("database/search", type="release", format="Vinyl", per_page=15, **q) or {}
+        for k, r in enumerate(d.get("results") or []):
+            titulo = simples((r.get("title") or "").split(" - ", 1)[-1])
+            igual = bool(album and titulo and (album in titulo or titulo in album))
+            if "catno" in q and so_num(r.get("catno")) != so_num(q["catno"]) and not igual:
+                continue  # a busca por catálogo do Discogs é aproximada: "SBR-235035" não é "235035"
+            if "barcode" not in q and album and not igual:
+                continue  # tem de ser o mesmo disco
+            mais = 20 if igual else 0
+            mais += 10 if lido.get("ano") and str(r.get("year") or "") == lido["ano"] else 0
+            mais += 10 if "LP" in (r.get("format") or []) else 0
+            pontos[r["id"]] = pontos.get(r["id"], 0) + 60 - 2 * k + bonus + mais
+    saida = []
+    for _, rid in sorted(((p, i) for i, p in pontos.items()), reverse=True)[:limite]:
+        rel = pede_discogs(f"releases/{rid}")
+        if rel:
+            saida.append(edicao_discogs(rel))
+    return saida
+
+
+def busca_wiki_vinil(lido, limite=4):
+    """O disco na Wikipédia (pt, depois en): ano, capa e faixas; os lados vêm dos cabeçalhos das
+    listas ("Lado A", "Side one"). Sem durações para conferir, só vale a página com o título lido."""
+    album, artista = lido.get("album", ""), lido.get("artista", "")
+    if artista.casefold() in ("vários", "varios", "various"):
+        artista = ""
+    ordinais = {"one": "A", "two": "B", "three": "C", "four": "D", "five": "E", "six": "F",
+                "um": "A", "dois": "B", "três": "C", "tres": "C", "quatro": "D"}
+    for lingua in ("pt", "en"):
+        busca = pede_wiki(lingua, action="query", list="search", srlimit=limite,
+                          srsearch=" ".join(filter(None, [f'"{album}"', artista])))
+        for r in (busca.get("query") or {}).get("search", []):
+            titulo_pag = r["title"]
+            nome = simples(re.sub(r"\s*\(.*\)\s*$", "", titulo_pag))
+            if not nome or nome != simples(album):
+                continue
+            pag = pede_wiki(lingua, action="parse", page=titulo_pag, prop="wikitext", redirects=1)
+            texto = ((pag.get("parse") or {}).get("wikitext") or {}).get("*", "")
+            listas = listas_wiki(texto)
+            if not listas:
+                continue
+            letras = []
+            for cab, _ in listas:
+                m = re.search(r"(?i)\b(?:side|lado)\s+(\w+)", cab)
+                x = (m[1] if m else "").casefold()
+                letras.append(ordinais.get(x) or (x.upper() if re.fullmatch(r"[a-h]", x) else
+                                                  chr(64 + int(x)) if x.isdigit() and 0 < int(x) < 9 else None))
+            if all(letras) and len(set(letras)) == len(letras):
+                lados = {le: [{"pos": f"{le}{k}", "titulo": f[0], "artista": f[3], "dur": f[2]}
+                              for k, f in enumerate(fx, 1)] for le, (_, fx) in zip(letras, listas)}
+                partes = {"lados": dict(sorted(lados.items()))}
+                cred = {le: [[f"{le}{k} Composição", f[1]] for k, f in enumerate(fx, 1) if f[1]]
+                        for le, (_, fx) in zip(letras, listas)}
+            else:  # sem lados: a primeira lista (as outras costumam ser faixas-bônus de relançamentos)
+                fx = listas[0][1]
+                partes = {"discos": [[{"pos": "", "titulo": f[0], "artista": f[3], "dur": f[2]} for f in fx]]}
+                cred = {}
+            nome_info, art, ano = infobox_wiki(texto)
+            titulo_pag = (pag.get("parse") or {}).get("title") or titulo_pag
+            img = pede_wiki(lingua, action="query", titles=titulo_pag, prop="pageimages", piprop="original",
+                            pilicense="any", redirects=1)
+            capa = next((x.get("original", {}).get("source") for x in
+                         ((img.get("query") or {}).get("pages") or {}).values()), None)
+            return [{
+                "id": None, "artista": art or lido.get("artista") or "Artista desconhecido",
+                "album": nome_info or re.sub(r"\s*\([^)]*(?:álbum|album|disco)[^)]*\)\s*$", "", titulo_pag, flags=re.I),
+                "data": ano or lido.get("ano", ""), "pais": "", "selo": lido.get("gravadora", ""),
+                "catalogo": lido.get("catalogo", ""), "foto": "wikipedia",
+                "url": f"https://{lingua}.wikipedia.org/wiki/" + urllib.parse.quote(titulo_pag.replace(" ", "_")),
+                "capa_url": capa.split("?")[0] if capa and re.search(r"\.(jpe?g|png)(\?|$)", capa, re.I) else None,
+                "creditos": {"geral": [], "lados": {k: v for k, v in cred.items() if v}}, **partes}]
+    return []
+
+
+def total_faixas(e):
+    return sum(len(v) for v in (e.get("lados") or {}).values()) + sum(len(v) for v in e.get("discos") or [])
+
+
+def mesmo_disco(e, outra):
+    """Se `outra` (do Discogs ou da Wikipédia) parece ser o mesmo disco da edição `e`: pontos, 0 se não."""
+    a, b = simples(e.get("album", "")), simples(outra.get("album", ""))
+    if not a or not b or (a not in b and b not in a):
+        return 0
+    so_num = lambda c: re.sub(r"\D", "", c or "")
+    pontos = 1
+    if so_num(e.get("catalogo")) and so_num(e.get("catalogo")) == so_num(outra.get("catalogo")):
+        pontos += 4
+    if (e.get("data") or "")[:4] and (e.get("data") or "")[:4] == (outra.get("data") or "")[:4]:
+        pontos += 2
+    if outra.get("foto") == "discogs":
+        pontos += 1
+    return pontos
+
+
+def completa_vinil(e, outras):
+    """Completa a edição do MusicBrainz com a mais parecida das outras: o ano, o selo e o catálogo
+    que faltam, as músicas (se lá há mais, ou com os lados que aqui faltam), os créditos e a capa."""
+    cands = sorted(((mesmo_disco(e, o), k) for k, o in enumerate(outras)), reverse=True)
+    if not cands or not cands[0][0]:
+        return
+    fontes = []
+    for _, k in cands:
+        o = outras[k]
+        if not mesmo_disco(e, o):
+            break
+        usou = False
+        for campo in ("data", "selo", "catalogo", "pais"):
+            if not e.get(campo) and o.get(campo):
+                e[campo], usou = o[campo], True
+        if o.get("lados") and (total_faixas(o) > total_faixas(e) or not e.get("lados")
+                               or set(o["lados"]) - set(e["lados"])):
+            e["lados"], usou = o["lados"], True
+            e.pop("discos", None)
+        elif e.get("lados") and o.get("lados"):  # as mesmas músicas: as durações que faltam
+            for letra, fx in e["lados"].items():
+                for f, g in zip(fx, o["lados"].get(letra) or []):
+                    if not f.get("dur") and g.get("dur"):
+                        f["dur"], usou = g["dur"], True
+        if not (e.get("creditos") or {}).get("geral") and not (e.get("creditos") or {}).get("lados") \
+                and ((o.get("creditos") or {}).get("geral") or (o.get("creditos") or {}).get("lados")):
+            e["creditos"], e["fonte"], usou = o["creditos"], o.get("url"), True
+        if not e.get("capa_url") and o.get("capa_url"):
+            e["capa_url"] = o["capa_url"]  # só vale se o Cover Art Archive não tiver a capa
+        if usou:
+            fontes.append(ORIGENS.get(o["foto"], o["foto"]))
+    if fontes:
+        e["completada"] = list(dict.fromkeys(fontes))
+
+
+ORIGENS = {"musicbrainz": "MusicBrainz", "discogs": "Discogs", "wikipedia": "Wikipédia"}
 
 
 # ---------- fotos pelo celular: um endereço na rede de casa, aberto só enquanto o QR está na tela ----------
@@ -2360,7 +2789,10 @@ def cmd_foto(a):
             evento("foto", lido=lido, edicoes=edicoes)
             return
         for e in edicoes:
-            print(f"\n{e['artista']} - {e['album']} {e['data']} {e['pais']}  [{e['id'] or 'lido da foto'}]")
+            origem = e["id"] or e.get("url") or "lido da foto"
+            if e.get("completada"):
+                origem += " + " + ", ".join(e["completada"])
+            print(f"\n{e['artista']} - {e['album']} {e['data']} {e['pais']}  [{origem}]")
             for letra, fx in (e.get("lados") or {}).items():
                 print(f"  lado {letra}: " + "; ".join(f"{f['pos']} {f['titulo']}" for f in fx))
             for k, fx in enumerate(e.get("discos") or [], 1):

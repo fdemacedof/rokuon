@@ -47,7 +47,9 @@ verdade.
   - **A gravação** começa quando a agulha toca o disco. As pausas entre as músicas não
     param nada: ela para no "parar" ou sozinha, 5 s depois do tempo máximo de um lado de
     LP (30 min).
-  - **Os dados** vêm da busca por foto da capa, da contracapa ou do selo.
+  - **Os dados** vêm da busca por foto da capa, da contracapa ou do selo, no MusicBrainz, no
+    Discogs e na Wikipédia. Um completa o outro: o ano, as músicas de cada lado, a capa e a
+    ficha técnica (créditos do disco, de cada lado e de cada música).
   - **Ao concluir**, os lados viram `Lado A.flac`, `Lado B.flac`… (C, D… num álbum duplo),
     em 24 bits até 192 kHz. O silêncio antes da agulha e o sulco final são cortados.
   - **As músicas** não são divididas em arquivos, para não quebrar o lado: entram como
@@ -137,6 +139,17 @@ ollama pull qwen3-vl:4b-instruct
 
 Outro endereço ou modelo: variáveis `ROKUON_OLLAMA` (padrão `http://127.0.0.1:11434`)
 e `ROKUON_MODELO`.
+
+A busca no Discogs precisa de uma chave da API ([discogs.com/settings/developers](https://www.discogs.com/settings/developers)):
+a chave e o segredo de um app, ou um token pessoal, em `~/.config/rokuon/.env`:
+
+```sh
+DISCOGS_KEY=...
+DISCOGS_SECRET=...
+# ou, no lugar das duas, um token pessoal: DISCOGS_TOKEN=...
+```
+
+Sem a chave, o vinil é buscado só no MusicBrainz e na Wikipédia.
 
 ### macOS (beta)
 
