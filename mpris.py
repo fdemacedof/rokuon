@@ -38,7 +38,7 @@ XML = f"""<node>
     <property name="Rate" type="d" access="read"/>
     <property name="MinimumRate" type="d" access="read"/>
     <property name="MaximumRate" type="d" access="read"/>
-    <property name="Volume" type="d" access="read"/>
+    <property name="Volume" type="d" access="readwrite"/>
     <property name="Metadata" type="a{{sv}}" access="read"/>
     <property name="Position" type="x" access="read"/>
     <property name="CanGoNext" type="b" access="read"/>
@@ -52,13 +52,13 @@ XML = f"""<node>
 
 
 class Mpris:
-    """`acoes`: anterior, proxima, alterna, toca, pausa, para, busca(seg), vai_para(seg), traz, sai.
+    """`acoes`: anterior, proxima, alterna, toca, pausa, para, busca(seg), volume(0 a 1), traz, sai.
     Elas rodam nesta thread: o tui.py as passa embrulhadas em call_from_thread."""
 
     def __init__(self, acoes, pode_trazer=False):
         self.acoes, self.pode_trazer = acoes, pode_trazer
         self.con, self.seg = None, 0.0
-        self.estado = {"status": "Stopped", "faixa": None, "proxima": False}
+        self.estado = {"status": "Stopped", "faixa": None, "proxima": False, "volume": 1.0}
         if Gio is not None:
             threading.Thread(target=self._roda, daemon=True).start()
 
@@ -70,14 +70,14 @@ class Mpris:
         self.con = con
         no = Gio.DBusNodeInfo.new_for_xml(XML)
         for interface in no.interfaces:
-            con.register_object(CAMINHO, interface, self._metodo, self._propriedade, None)
+            con.register_object(CAMINHO, interface, self._metodo, self._propriedade, self._muda_propriedade)
 
     # ---------- o que o tui.py chama ----------
 
-    def atualiza(self, status, faixa, proxima, seg):
+    def atualiza(self, status, faixa, proxima, seg, volume=1.0):
         """`faixa`: {id, titulo, artista, album, capa, dur} ou None. Só avisa quando algo mudou; a
         posição vai junto, sem aviso (quem mostra pergunta), como pede a especificação."""
-        novo = {"status": status, "faixa": faixa, "proxima": proxima}
+        novo = {"status": status, "faixa": faixa, "proxima": proxima, "volume": volume}
         self.seg = seg
         if novo != self.estado and Gio is not None:
             GLib.idle_add(self._muda, novo)
@@ -93,7 +93,7 @@ class Mpris:
         self.estado = novo
         if self.con:
             mudou = {k: self._valor(TOCADOR, k) for k in ("PlaybackStatus", "Metadata", "CanGoNext", "CanGoPrevious",
-                                                           "CanPlay", "CanPause", "CanSeek")}
+                                                           "CanPlay", "CanPause", "CanSeek", "Volume")}
             self.con.emit_signal(None, CAMINHO, "org.freedesktop.DBus.Properties", "PropertiesChanged",
                                  GLib.Variant("(sa{sv}as)", (TOCADOR, mudou, [])))
         return False
@@ -124,7 +124,7 @@ class Mpris:
                     "SupportedMimeTypes": GLib.Variant("as", [])}.get(nome)
         return {"PlaybackStatus": GLib.Variant("s", self.estado["status"]), "Rate": GLib.Variant("d", 1.0),
                 "MinimumRate": GLib.Variant("d", 1.0), "MaximumRate": GLib.Variant("d", 1.0),
-                "Volume": GLib.Variant("d", 1.0), "Metadata": GLib.Variant("a{sv}", self._metadados()),
+                "Volume": GLib.Variant("d", self.estado["volume"]), "Metadata": GLib.Variant("a{sv}", self._metadados()),
                 "Position": GLib.Variant("x", int(self.seg * 1e6)), "CanGoNext": GLib.Variant("b", self.estado["proxima"]),
                 "CanGoPrevious": GLib.Variant("b", tem), "CanPlay": GLib.Variant("b", tem),
                 "CanPause": GLib.Variant("b", tem), "CanSeek": GLib.Variant("b", tem),
@@ -132,6 +132,15 @@ class Mpris:
 
     def _propriedade(self, _con, _quem, _caminho, interface, nome):
         return self._valor(interface, nome)
+
+    def _muda_propriedade(self, _con, _quem, _caminho, _interface, nome, valor):
+        if nome != "Volume":
+            return False
+        try:
+            self.acoes["volume"](valor.get_double())
+        except Exception:
+            return False
+        return True
 
     def _metodo(self, _con, _quem, _caminho, _interface, metodo, args, pedido):
         a = self.acoes

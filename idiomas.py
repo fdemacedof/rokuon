@@ -126,6 +126,10 @@ TEXTOS = {
     "nada encontrado": ("nothing found", "見つかりません"),
     "ordem: {x}": ("order: {x}", "並び順: {x}"),
     "título": ("title", "タイトル"),
+    "volume": ("volume", "音量"),
+    "volume: {n}%": ("volume: {n}%", "音量: {n}%"),
+    "vol {n}": ("vol {n}", "音量 {n}"),
+    "a seguir: {x}": ("next: {x}", "次: {x}"),
     "nada tocando.": ("nothing is playing.", "再生中の曲はありません。"),
     # capa e painéis
     "[dim]↑ inserir capa[/]": ("[dim]↑ add cover[/]", "[dim]↑ ジャケットを追加[/]"),
@@ -285,10 +289,6 @@ TEXTOS = {
     "enter troca o idioma. a interface reinicia e abre de novo aqui.":
         ("enter changes the language. the interface restarts and reopens here.",
          "Enter で言語を変更します。インターフェースが再起動し、この画面に戻ります。"),
-    "trocar o idioma reinicia a interface: a música para.":
-        ("changing the language restarts the interface: the music stops.",
-         "言語を変更するとインターフェースが再起動し、音楽は停止します。"),
-    "trocar": ("change", "変更"),
     "pare a gravação antes de trocar o idioma.": ("stop recording before changing the language.", "言語を変更する前に録音を停止してください。"),
     # drive
     "♪ CD de áudio, {n} faixas. Identificando no MusicBrainz...":

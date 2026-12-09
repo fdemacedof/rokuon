@@ -994,6 +994,7 @@ class PaginaTocando(Vertical):
         Binding("x", "app.parar", tr("parar")),
         Binding("v", "app.troca_visual", tr("visualização")),
         Binding("m", "app.mini", tr("mini player")),
+        Binding("minus", "app.volume(-5)", tr("volume"), key_display="- ="),
     ]
 
     def on_resize(self):
@@ -1011,6 +1012,9 @@ class PaginaTocando(Vertical):
                 yield Static(id="np_artista")
                 yield Static(id="np_visor")  # o visor do videocassete
                 yield BarraTempo(total=100, show_percentage=False, show_eta=False, id="np_prog")
+                with Horizontal(id="np_mini_linha"):  # só no mini player: o que a fila e a tarefa diriam
+                    yield Static(id="np_a_seguir")
+                    yield Static(id="np_mini_tarefa")
                 with Horizontal(id="np_teclas"):
                     yield Button("[ ◀◀ ]", id="np_ant")
                     yield Button("[ ▶ ]", id="np_play")
@@ -1900,6 +1904,8 @@ class Discos(App):
         Binding("t", "tela_tocando", tr("tocando"), show=False),
         Binding("m", "mini", tr("mini player"), show=False),
         Binding("slash", "procura", tr("buscar"), show=False),
+        Binding("minus", "volume(-5)", tr("volume"), show=False),
+        Binding("equals_sign", "volume(5)", tr("volume"), show=False),
         Binding("o", "ordena", tr("ordenar"), show=False),
         Binding("f2", "painel('menu')", tr("menu lateral"), show=False),
         Binding("f3", "painel('lista')", tr("lista de álbuns"), show=False),
@@ -2115,6 +2121,10 @@ class Discos(App):
     Screen.mini #np_album { margin-top: 0; }
     Screen.mini #np_album, Screen.mini #np_artista { height: 1; text-wrap: nowrap; text-overflow: ellipsis; }
     Screen.mini #np_visor, Screen.mini #np_prog { margin-top: 0; }
+    #np_mini_linha { display: none; height: 1; }
+    Screen.mini #np_mini_linha { display: block; }
+    #np_a_seguir { width: 1fr; color: $text-muted; text-wrap: nowrap; text-overflow: ellipsis; }
+    #np_mini_tarefa { width: auto; margin-left: 2; color: $success; }
     Screen.mini #np_vcaixa { dock: left; height: 100%; margin: 0 2 0 0; }
     #idioma_lista { height: auto; max-height: 8; }
     """
@@ -2171,6 +2181,9 @@ class Discos(App):
         self.ponte, self.razao, self.pedidos, self._capa_enviada = None, None, {}, None
         self.reiniciar = False  # trocou o idioma: ao sair, abre de novo
         self.mini = False  # o mini player
+        v = self.cfg.get("volume", 100)
+        self.volume = v if isinstance(v, int) and 0 <= v <= 100 else 100
+        self._retomar, self.reiniciado = True, False  # a fila da última vez ainda não voltou
         self.mpris = None  # os controles de mídia do sistema (GNOME)
 
     def w(self, seletor, tipo=None):
@@ -2429,13 +2442,16 @@ class Discos(App):
         self.le_biblioteca()
         self.vigia()
         self.set_interval(3, self.vigia)
+        self.set_interval(30, self.guarda_retomar)
         if os.environ.pop("ROKUON_REINICIO", None):  # trocou o idioma: volta para a mesma página
+            self.reiniciado = True
             self.vai_para("idioma")
             self.w("#idioma_lista").focus()
         elif not self.is_headless:  # nos testes automáticos (sem tela) não há abertura
             self.push_screen(Abertura(self.cfg["cores"]))
 
     def on_unmount(self):
+        self.guarda_retomar()
         if self.motor and self.motor.poll() is None:
             self.motor.terminate()
         cap = self.captura
@@ -3033,16 +3049,10 @@ class Discos(App):
             self.notify(tr("pare a gravação antes de trocar o idioma."), severity="warning")
             return
 
-        def vai(sim=True):
-            if sim:
-                self.cfg["idioma"] = novo
-                grava_config(self.cfg)
-                self.reiniciar = True
-                self.exit()
-        if self.fila:
-            self.push_screen(Confirma(tr("trocar o idioma reinicia a interface: a música para."), tr("trocar")), vai)
-        else:
-            vai()
+        self.cfg["idioma"] = novo
+        grava_config(self.cfg)
+        self.reiniciar = True
+        self.exit()
 
     # ---------- drive ----------
 
@@ -3716,6 +3726,7 @@ class Discos(App):
         self.capa_do_cd()
         if self.pl_nome:
             self.mostra_playlist(self.pl_nome)
+        self.retoma()
 
     def atualiza_lista_albuns(self):
         lista = self.w("#lista_albuns", Colecao)
@@ -4309,12 +4320,15 @@ class Discos(App):
     # ---------- tocador ----------
 
     def motor_cmd(self, **c):
-        if not self.motor or self.motor.poll() is not None:
+        novo = not self.motor or self.motor.poll() is not None
+        if novo:
             self.motor = subprocess.Popen([*CMD_DISCO, "motor"], env=AMBIENTE, stdin=subprocess.PIPE,
                                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                           text=True, errors="replace")
             threading.Thread(target=self.le_motor, args=(self.motor,), daemon=True).start()
         try:
+            if novo and self.volume != 100 and c.get("c") != "volume":  # um motor novo começa no máximo
+                self.motor.stdin.write(json.dumps({"c": "volume", "v": self.volume / 100}) + "\n")
             self.motor.stdin.write(json.dumps(c) + "\n")
             self.motor.stdin.flush()
         except OSError:
@@ -4470,6 +4484,51 @@ class Discos(App):
         if v["k"] < len(quadros) - 1:
             v["k"] += 1
 
+    # ---------- retomar: a fila e o ponto onde parou ----------
+
+    def guarda_retomar(self):
+        """Guarda o que está tocando (a cada 30 s e ao sair). CD fica de fora: pode não estar lá."""
+        if self._retomar:  # ainda não leu a biblioteca: não apaga o que guardou da última vez
+            return
+        f = self.fila
+        arqs = [x.get("arq") for x in f.faixas] if f else []
+        estado = {"arqs": arqs, "ordem": f.ordem, "pos": f.pos, "modo": f.modo, "nome": f.nome,
+                  "aleatorio": f.aleatorio, "seg": round(self.seg, 1), "tocando": self.tocando} \
+            if arqs and all(arqs) else None
+        if estado != self.cfg.get("retomar"):
+            if estado:
+                self.cfg["retomar"] = estado
+            else:
+                self.cfg.pop("retomar", None)
+            grava_config(self.cfg)
+
+    def retoma(self):
+        """Ao abrir, a fila volta pausada no ponto onde parou; p continua. Depois de trocar o
+        idioma, continua tocando: a música só deu uma pausa."""
+        r, self._retomar = self.cfg.get("retomar") if self._retomar else None, False
+        if not r or self.fila:
+            return
+        try:
+            faixas = [self.faixa_de_arquivo(a) for a in r["arqs"]]
+            ordem, pos = [k for k in r["ordem"]], r["pos"]
+            if sorted(ordem) != list(range(len(faixas))) or faixas[ordem[pos]].get("falta"):
+                raise ValueError
+        except (KeyError, IndexError, TypeError, ValueError):  # o arquivo saiu, ou a configuração é antiga
+            self.cfg.pop("retomar", None)
+            return
+        # as que sumiram saem do que ainda ia tocar
+        ordem = ordem[:pos + 1] + [k for k in ordem[pos + 1:] if not faixas[k].get("falta")]
+        fila = Fila(faixas, r.get("modo", "album"), nome=r.get("nome", ""))
+        fila.ordem, fila.pos, fila.aleatorio = ordem, pos, bool(r.get("aleatorio"))
+        self.fila = fila
+        continua = bool(r.get("tocando")) and self.reiniciado
+        f, prox = fila.atual(), fila.proxima()
+        self.n_toca += 1
+        self.seg, self.dur, self.tocando = float(r.get("seg") or 0), f["dur"], continua
+        self.motor_cmd(c="toca", n=self.n_toca, uri=f["uri"], seg=self.seg, pausado=not continua,
+                       prox=prox["uri"] if prox and not self.lado_seguinte() else None)
+        self.depois_de_trocar()
+
     def depois_de_trocar(self):
         self.atualiza_tocando()
         self.marca_tocando()
@@ -4477,6 +4536,7 @@ class Discos(App):
             self._menu_com_fila = bool(self.fila)
             self.w("#menu", Menu).monta()
         if not self.fila:
+            self.guarda_retomar()  # parou de propósito ou acabou: da próxima vez não volta
             self.fecha_tela_tocando()
             if self.w("#paginas").current == "agora":
                 self.vai_para("albuns")
@@ -4623,6 +4683,21 @@ class Discos(App):
 
     MINI = (84, 12)  # colunas e linhas da janela no mini player
 
+    def action_volume(self, passo):
+        if isinstance(self.screen, ModalScreen):
+            return
+        self.muda_volume(self.volume + passo)
+        if not self.np_aberto:  # no player, o visor já mostra
+            self.notify(tr("volume: {n}%", n=self.volume), timeout=1.5)
+
+    def muda_volume(self, v):
+        self.volume = max(0, min(100, int(v)))
+        self.cfg["volume"] = self.volume
+        grava_config(self.cfg)
+        if self.motor and self.motor.poll() is None:  # senão, vale quando o motor abrir
+            self.motor_cmd(c="volume", v=self.volume / 100)
+        self.atualiza_tocando()
+
     def action_mini(self):
         if isinstance(self.screen, ModalScreen):
             return
@@ -4683,7 +4758,8 @@ class Discos(App):
                                   "alterna": na_interface(self.action_pausa), "toca": na_interface(alterna_se(True)),
                                   "pausa": na_interface(alterna_se(False)), "para": na_interface(self.action_parar),
                                   "busca": na_interface(busca), "traz": na_interface(self.traz_janela),
-                                  "sai": na_interface(self.action_sair)}, pode_trazer=bool(self.ponte))
+                                  "sai": na_interface(self.action_sair),
+                                  "volume": na_interface(lambda v: self.muda_volume(round(v * 100)))}, pode_trazer=bool(self.ponte))
 
     def traz_janela(self):
         if self.ponte:
@@ -4694,7 +4770,7 @@ class Discos(App):
         if not self.mpris:
             return
         if not self.fila:
-            self.mpris.atualiza("Stopped", None, False, 0.0)
+            self.mpris.atualiza("Stopped", None, False, 0.0, self.volume / 100)
             return
         f = self.fila.atual()
         mi = self.marca_atual(f)
@@ -4705,7 +4781,7 @@ class Discos(App):
             "id": f"{self.n_toca}_{mi or 0}", "dur": self.dur or f["dur"], "capa": alb.get("capa"),
             "titulo": tr("lado {x}", x=lado) if lado else marca.get("titulo") or dado(f["titulo"]),
             "artista": marca.get("artista") or dado(f.get("artista", "")), "album": dado(f.get("album", ""))},
-            bool(self.fila.proxima()), self.seg)
+            bool(self.fila.proxima()), self.seg, self.volume / 100)
 
     def selo_de(self, alb):
         """A arte do selo: selo.jpg (ou .png) na pasta do álbum, se houver; senão a capa."""
@@ -4934,8 +5010,21 @@ class Discos(App):
         n = f"{n:02d}" if isinstance(n, int) else n.rjust(2)
         estado = "◑ 裏返し" if vir else "▶ 再生" if self.tocando else "▮▮ 一時停止"
         estado += " " * (12 - cell_len(estado))  # o kanji ocupa duas colunas
-        self.w("#np_visor").update(f"{estado}  {n}   {mmss2(self.seg)} / {mmss2(dur)}")
+        self.w("#np_visor").update(f"{estado}  {n}   {mmss2(self.seg)} / {mmss2(dur)}   {tr('vol {n}', n=self.volume)}")
         self.w("#np_prog", ProgressBar).update(progress=min(self.seg / dur, 1) * 100 if dur else 0)
+        if self.mini:
+            prox = self.a_seguir(f, mi)
+            self.w("#np_a_seguir").update(tr("a seguir: {x}", x=escape(prox)) if prox else "")
+
+    def a_seguir(self, f, mi):
+        """O que toca depois: a próxima música do lado do vinil, ou a próxima da fila."""
+        marcas = f.get("marcas") or []
+        if mi is not None and mi + 1 < len(marcas):
+            return marcas[mi + 1]["titulo"]
+        prox = self.fila.proxima()
+        if not prox:
+            return ""
+        return tr("lado {x}", x=prox["lado"]) if prox.get("lado") else dado(prox["titulo"])
 
     def atualiza_tocando(self):
         self.avisa_mpris()
@@ -5561,6 +5650,7 @@ class Discos(App):
         self.w("#tarefa").add_class("ativa")
         self.w("#nome_tarefa").update(f"[b]{escape(nome)}[/]")
         self.w("#resta").update(tr("começando"))
+        self.w("#np_mini_tarefa").update("● …")
         self.w("#log").clear()
         for b in ("#p_total", "#p_item"):
             self.w(b, ProgressBar).update(progress=0)
@@ -5594,6 +5684,7 @@ class Discos(App):
     def evento(self, d):
         if d["ev"] == "prog":
             self.w("#p_total", ProgressBar).update(progress=d["frac"] * 100)
+            self.w("#np_mini_tarefa").update(f"● {round(d['frac'] * 100)}%")
             tem = d.get("frac_item") is not None
             self.w("#linha_item").display = tem
             if tem:
@@ -5608,6 +5699,7 @@ class Discos(App):
 
     def acabou(self, d):
         self.proc = None
+        self.w("#np_mini_tarefa").update("")
         d["texto"] = minuscula(msg(d.get("texto", "")))
         cor, texto = {"fim": ("green", d.get("texto", "")), "cancelado": ("yellow", tr("tarefa cancelada.")),
                       "erro": ("red", tr("erro: {x}", x=d.get('texto', '')))}[d["ev"]]

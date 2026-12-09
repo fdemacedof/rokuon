@@ -3067,7 +3067,7 @@ def quadros_logo(svg, larg, alt, fundo, n=24, modo="sextantes", brilho=None):
 
 def cmd_motor(a):
     """Toca áudio e decodifica capas para a interface. Lê um comando JSON por linha no stdin:
-    toca {uri, prox, n}, prox {uri}, pausa, busca {seg}, para, capa {id, arq, larg, alt},
+    toca {uri, prox, n, seg, pausado}, prox {uri}, pausa, busca {seg}, volume {v}, para, capa {id, arq, larg, alt},
     espectro {liga}, logo {id, svg, larg, alt, fundo, brilho}, virada {id, de, para, larg, alt, fundo},
     disco_vinil {id, selo} (o disco do vinil com a arte no selo: devolve os PNGs).
     Escreve eventos: pos, trocou (passou sozinho para a próxima), fim, erro, capa e, com o
@@ -3170,7 +3170,16 @@ def cmd_motor(a):
                 estado["prox"], estado["trocando"] = c.get("prox"), False
             estado["n"] = c.get("n")  # a interface ignora eventos de uma faixa antiga
             pb.set_property("uri", plat.uri_tocavel(DEV, c["uri"]))
-            pb.set_state(Gst.State.PLAYING)
+            if c.get("seg") or c.get("pausado"):  # retomando de onde parou
+                pb.set_state(Gst.State.PAUSED)
+                pb.get_state(3 * Gst.SECOND)  # só dá para pular com o arquivo aberto
+                if c.get("seg"):
+                    pb.seek_simple(Gst.Format.TIME, Gst.SeekFlags.FLUSH | Gst.SeekFlags.KEY_UNIT,
+                                   int(c["seg"] * Gst.SECOND))
+                    pb.get_state(3 * Gst.SECOND)
+            if not c.get("pausado"):
+                pb.set_state(Gst.State.PLAYING)
+            GLib.timeout_add(100, lambda: posicao() and False)
         elif acao == "prox":
             with trava:
                 estado["prox"] = plat.uri_tocavel(DEV, c.get("uri"))
@@ -3184,6 +3193,9 @@ def cmd_motor(a):
         elif acao == "busca":
             pb.seek_simple(Gst.Format.TIME, Gst.SeekFlags.FLUSH | Gst.SeekFlags.KEY_UNIT,
                            int(max(c["seg"], 0) * Gst.SECOND))
+        elif acao == "volume":  # de 0 a 1; ao cubo, porque o ouvido não é linear
+            pb.set_property("volume", min(max(c["v"], 0), 1) ** 3)
+            evento("volume", v=pb.get_property("volume"))
         elif acao == "para":
             pb.set_state(Gst.State.NULL)
             with trava:
