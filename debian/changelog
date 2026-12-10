@@ -1,3 +1,26 @@
+rokuon (1.3) unstable; urgency=medium
+
+  * Interface nova: player redesenhado, com botões no tema e visuais;
+    mini player com volume, retomar e próxima faixa, ligado aos controles
+    de mídia do sistema (MPRIS); logo na abertura.
+  * Interface em inglês e japonês (Unifont-JP para o texto japonês).
+  * Busca no acervo, com filtros rápidos e ordenação de discos e vídeos;
+    a busca pula para a faixa com mais palavras em comum.
+  * Busca pelo nome do disco, além da foto.
+  * Retag mostra o progresso, a capa e a ficha técnica.
+  * Rádio para os amigos: o vinil (dá para gravar com a rádio no ar) ou o
+    que toca no computador, pela Tailscale Funnel; cada amigo tem o próprio
+    link (só o hash fica guardado), e a página tem chat.
+  * Selos do vinil: a busca pede uma foto do selo de cada lado (discos
+    duplos também), e o disco que gira no player mostra o selo do lado;
+    "fotos dos selos" para os vinis já no catálogo.
+  * A busca por nome ou foto vem antes de gravar, no CD e no vinil.
+  * Busca por foto: modelo escolhível (8B é o padrão); o Discogs acha a
+    edição pelo catálogo com sufixo e pela gravadora.
+  * Player do vinil: só as músicas do lado, sem os créditos.
+
+ -- felipe_ferreira <8518620+fdemacedof@users.noreply.github.com>  Thu, 10 Dec 2026 04:11:31 -0300
+
 rokuon (1.2) unstable; urgency=medium
 
   * Vinil → FLAC, com uma interface de áudio USB: medidor de nível ao vivo

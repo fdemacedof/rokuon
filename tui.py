@@ -70,7 +70,8 @@ GRUPOS = [
     ("ferramentas", tr("ferramentas"), [("cd", "♪", tr("CD → FLAC")), ("vinil", "◎", tr("vinil → FLAC")),
                                         ("iso", "◉", tr("disco → ISO")), ("mkv", "▦", tr("DVD → MKV")),
                                         ("deps", "⚙", tr("programas"))]),
-    ("config", tr("configurações"), [("cores", "◐", tr("cores")), ("fonte", "A", tr("fonte")), ("idioma", "文", tr("idioma"))]),
+    ("config", tr("configurações"), [("cores", "◐", tr("cores")), ("fonte", "A", tr("fonte")), ("idioma", "文", tr("idioma")),
+                                              ("leitor", "◎", tr("busca por foto"))]),
 ]
 SOLTOS = [("ajuda", "?", tr("ajuda"))]
 
@@ -158,7 +159,7 @@ COLUNAS_COR = [("borda", BORDAS, "#cores_borda"), ("fundo", FUNDOS, "#cores_fund
 IDIOMAS = {"Italian": "italiano", "Portuguese": "português", "English": "inglês",
            "Spanish": "espanhol", "French": "francês", "German": "alemão",
            "Japanese": "japonês", "?": "sem idioma"}
-VERSAO = "1.1"
+VERSAO = "1.3"
 README = "https://github.com/fdemacedof/rokuon"
 # o manual, no estilo dos detonados antigos: texto puro, até 78 colunas
 AJUDA = r"""
@@ -183,7 +184,7 @@ AJUDA = r"""
   [03] CATÁLOGO
   [04] PLAYER
   [05] REPRODUZIR
-  [06] GRAVAR E CONVERTER
+  [06] GRAVAR, CONVERTER E TRANSMITIR
   [07] CONFIGURAÇÕES
   [08] TECLAS
   [09] PROGRAMAS EXTERNOS
@@ -194,10 +195,10 @@ AJUDA = r"""
   [01] INTRODUÇÃO
 ==============================================================================
 
-  O ROKUON lê, grava e cataloga CDs e DVDs. Toca CDs e os álbuns já
-  gravados, grava CDs em FLAC, copia discos para ISO e converte DVDs
-  para MKV. A coleção mora na sua pasta de músicas; as ISOs, na pasta
-  de vídeos.
+  O ROKUON lê, grava e cataloga CDs, vinis e DVDs. Toca CDs e os álbuns
+  já gravados, grava CDs e vinis em FLAC, copia discos para ISO,
+  converte DVDs para MKV e transmite o que toca para os amigos. A
+  coleção mora na sua pasta de músicas; as ISOs, na pasta de vídeos.
 
   Duas formas de abrir:
     rokuon   janela própria, com as capas em imagem e a tela de CRT
@@ -213,6 +214,8 @@ AJUDA = r"""
                drive 入 ON     drive ligado, sem disco
                drive 切 OFF    drive não detectado
                drive │ título  com disco (o título rola se não couber)
+             embaixo, a da rádio: ((·)) rádio OFF, ou no ar com quem
+             está ouvindo. Um clique abre a rádio.
   CENTRO     a página escolhida no menu.
   EMBAIXO    a faixa tocando e, durante uma tarefa, o progresso.
   RODAPÉ     as teclas que valem onde o cursor está.
@@ -330,13 +333,36 @@ AJUDA = r"""
   Disco de dados (⊟): [ ↓ gravar ] faz a ISO, que vai para a Videoteca.
 
 ==============================================================================
-  [06] GRAVAR E CONVERTER
+  [06] GRAVAR, CONVERTER E TRANSMITIR
 ==============================================================================
 
   --- CD → FLAC ---
   Escolha a edição (o MusicBrainz pode ter várias), confira artista e
   álbum, marque as faixas e ↓ gravar. Cada faixa é conferida com o
   índice do CD. Se parar no meio, rode de novo: o que existe é pulado.
+
+  --- Busca por nome ou foto ---
+  No topo de CD → FLAC e de Vinil → FLAC, antes de gravar. Digite o
+  álbum (e, se quiser, o artista e o código de barras ou o nº de
+  catálogo), ou mande fotos: pelo celular (aponte a câmera para o QR)
+  ou do computador (escolha ou arraste para a janela). Pela foto, um
+  modelo de visão local (Ollama) lê o texto; o MusicBrainz, o Discogs e
+  a Wikipédia trazem a edição, a capa e a ficha técnica.
+
+  --- Vinil → FLAC ---
+  Com uma interface de áudio USB ligada ao toca-discos.
+  1. Diga quantos lados (2 num LP, 4 num álbum duplo) e busque o disco.
+     O celular pede o selo de cada lado, na ordem (A, B, C...), e
+     depois a capa, se quiser. O selo de cada lado gira no player.
+  2. Acerte o ganho pelo medidor: a faixa amarela fica perto de 0 dB, e
+     "testar o nível" diz se clipou.
+  3. ● gravar lado X. O tempo conta quando a agulha toca o disco; as
+     pausas entre as músicas não param nada: ■ parar, ou sozinho no
+     tempo máximo de um LP (30 min).
+  4. ✓ concluir monta Lado A.flac, Lado B.flac... sem o silêncio das
+     pontas, com as músicas como marcas dentro de cada lado.
+  No catálogo, num vinil: "cortar silêncio" refaz o corte, e "fotos dos
+  selos" põe os selos num disco já gravado.
 
   --- Disco → ISO ---
   Cópia exata do disco, com menus e extras. "Ignorar falhas" pula os
@@ -346,6 +372,15 @@ AJUDA = r"""
   Sem perda (MakeMKV): mantém vídeo, áudios, legendas e capítulos dos
   títulos marcados; leia os títulos antes. Menor (HandBrake): recomprime
   só o filme principal em H.265.
+
+  --- Rádio ---
+  A caixinha ((·)) rádio abre a rádio. Fonte: o vinil (dá para gravar
+  com a rádio no ar, e entrar no ar no meio de um lado) ou o que toca
+  no computador (CD, catálogo). Cada amigo tem o próprio link: escreva
+  o nome e "+ link novo" mostra o link e o QR, só dessa vez; "tirar"
+  corta o amigo na hora. O link abre de qualquer lugar, pela Tailscale
+  Funnel. A página mostra a capa, o que toca e um chat: as mensagens
+  chegam aqui como aviso, e você responde na janela da rádio.
 
   --- O painel de tarefa ---
       Gravando 11 faixas  03 Tiruliruli                         3/11
@@ -372,6 +407,10 @@ AJUDA = r"""
 
   --- Idioma ---
   português, English, 日本語. Enter troca, e a interface reinicia.
+
+  --- Busca por foto ---
+  O modelo do Ollama que lê as fotos: rápido (4B), melhor (8B, o padrão)
+  ou o mais forte (30B, roda na memória RAM e leva minutos).
 
 ==============================================================================
   [08] TECLAS
@@ -1143,6 +1182,140 @@ class CaixaDrive(Horizontal):
             self.app.w("#div_menu", Divisor).comeca()
 
 
+class CaixaRadio(Horizontal):
+    """A rádio para os amigos, embaixo do drive: OFF, ou no ar com quem está ouvindo."""
+
+    def compose(self) -> ComposeResult:
+        yield Label("((·))", id="rd_icone")
+        yield Label(tr("rádio"), id="rd_rotulo")
+        yield Letreiro("OFF", id="rd_texto")
+
+    def mostra(self, texto, no_ar=False):
+        self.query_one("#rd_icone").set_class(no_ar, "ar")
+        self.query_one(Letreiro).muda(texto)
+
+    def on_click(self):
+        self.app.push_screen(Radio())
+
+
+class Radio(ModalScreen):
+    """Liga e desliga a rádio (o vinil ou o que toca no computador) e cuida dos amigos: cada um tem
+    o próprio link, que aparece com o QR só ao cadastrar."""
+    BINDINGS = [Binding("escape", "dismiss(None)", tr("voltar"))]
+
+    def compose(self) -> ComposeResult:
+        app = self.app
+        with Vertical(id="caixa", classes="neutra celular"):
+            yield Static(tr("[b]rádio para os amigos[/b]"))
+            yield Static(tr("cada amigo tem o próprio link; só quem tem um link ouve. o link vale até você tirar o amigo."),
+                         classes="nota")
+            ent = app.entrada_vinil() or (app.vin["entradas"] or [None])[0]
+            fontes = [(tr("o que toca aqui (CD, catálogo)"), "tocando")]
+            if ent:
+                fontes.append((tr("vinil ({x})", x=tr(ent["nome"])), "vinil"))
+            fonte = app.radio.get("fonte") if app.radio.get("fonte") in dict((v, 1) for _, v in fontes) else "tocando"
+            yield Select(fontes, value=fonte, allow_blank=False, classes="compacto", id="rd_fonte")
+            yield Static(id="rd_estado")
+            with Horizontal(classes="botoes"):
+                yield Button(tr("voltar"), id="nao")
+                yield Button(tr("● entrar no ar"), variant="primary", id="rd_liga")
+            yield Static(id="rd_chat")
+            yield Input(placeholder=tr("responder no chat…"), id="rd_msg", classes="compacto", max_length=300)
+            yield Static(tr("[b]amigos[/b]"))
+            yield Static("…", id="rd_amigos")
+            yield Input(placeholder=tr("nome do amigo"), id="rd_nome", classes="compacto")
+            with Horizontal(classes="botoes"):
+                yield Button(tr("tirar"), id="rd_tira")
+                yield Button(tr("+ link novo"), variant="primary", id="rd_novo")
+            yield Static(id="rd_qr")
+            yield Static(id="rd_link", classes="nota")
+
+    def on_mount(self):
+        if not self.app.vin["entradas"] and not self.app.vin.get("lendo"):
+            self.app.vin["lendo"] = True
+            self.app.le_entradas()
+        self.atualiza()
+        self.le_amigos()
+
+    def atualiza(self):
+        r = self.app.radio
+        no_ar = r.get("proc") is not None
+        self.query_one("#rd_liga", Button).label = tr("■ sair do ar") if no_ar else tr("● entrar no ar")
+        self.query_one("#rd_fonte", Select).disabled = no_ar
+        if r.get("erro"):
+            txt = tr("[dim]erro: {x}[/]", x=escape(minuscula(r["erro"])))
+        elif no_ar and not r.get("url"):
+            txt = tr("abrindo…")
+        elif no_ar:
+            quem = r.get("nomes") or []
+            txt = tr("[b]no ar[/b] · ouvindo: {x}", x=escape(", ".join(quem))) if quem else tr("[b]no ar[/b] · ninguém ouvindo ainda")
+        else:
+            txt = tr("fora do ar")
+        self.query_one("#rd_estado", Static).update(txt)
+        conversa = r.get("chat") or []
+        log = self.query_one("#rd_chat", Static)
+        log.display = self.query_one("#rd_msg", Input).display = no_ar
+        log.update("\n".join(f"[dim]{m['hora']}[/] [b]{escape(m['quem'])}{' ♪' if m['dono'] else ''}:[/b] {escape(m['texto'])}"
+                              for m in conversa[-8:]) or tr("[dim]chat: as mensagens dos amigos aparecem aqui.[/]"))
+
+    @on(Input.Submitted, "#rd_msg")
+    def responde(self):
+        campo = self.query_one("#rd_msg", Input)
+        if campo.value.strip():
+            self.app.radio_chat(campo.value.strip())
+            campo.value = ""
+
+    @work(thread=True, group="radio_amigos")
+    def le_amigos(self, *args):
+        ev, erro = roda_json("radio-amigos", *args)
+        self.app.call_from_thread(self.mostra_amigos, ev, erro)
+
+    def mostra_amigos(self, ev, erro):
+        if erro:
+            self.query_one("#rd_link", Static).update(tr("[dim]erro: {x}[/]", x=escape(minuscula(erro))))
+            return
+        if ev.get("ev") == "amigo":
+            self.query_one("#rd_nome", Input).value = ""
+            if ev.get("url"):
+                qr = qr_estilizado(ev["url"], self.app.cfg["cores"])
+                self.query_one("#rd_qr", Static).update(qr or "")
+                self.query_one("#rd_link", Static).update(
+                    tr("link de {n} (só aparece agora; mande só para essa pessoa):\n{u}", n=escape(ev["nome"]), u=escape(ev["url"])))
+            else:
+                self.query_one("#rd_qr", Static).update("")
+                self.query_one("#rd_link", Static).update(tr("o link de {n} não funciona mais.", n=escape(ev["nome"])))
+            self.le_amigos()
+            return
+        nomes = ev.get("nomes") or []
+        self.query_one("#rd_amigos", Static).update(
+            escape(", ".join(nomes)) if nomes else tr("[dim]ninguém ainda: escreva um nome e gere o link.[/]"))
+
+    @on(Button.Pressed, "#rd_novo")
+    @on(Input.Submitted, "#rd_nome")
+    def novo(self):
+        nome = self.query_one("#rd_nome", Input).value.strip()
+        if nome:
+            self.le_amigos("--novo", nome)
+
+    @on(Button.Pressed, "#rd_tira")
+    def tira(self):
+        nome = self.query_one("#rd_nome", Input).value.strip()
+        if nome:
+            self.le_amigos("--tira", nome)
+
+    @on(Button.Pressed, "#rd_liga")
+    def liga(self):
+        if self.app.radio.get("proc"):
+            self.app.desliga_radio()
+        else:
+            self.app.liga_radio(self.query_one("#rd_fonte", Select).value)
+        self.atualiza()
+
+    @on(Button.Pressed, "#nao")
+    def volta(self):
+        self.dismiss(None)
+
+
 class LogoDisco(Static):
     """O disco do ROKUON girando. Na janela fica liso e a janela desenha por cima; no
     terminal mostra os quadros em blocos que o motor prepara."""
@@ -1538,6 +1711,7 @@ class PainelAlbum(Vertical):
                     yield Button(tr("dados à mão"), classes="b_manual")
                     yield Button(tr("↗ MusicBrainz"), classes="b_associar")
                     yield Button(tr("cortar silêncio"), classes="b_cortar")
+                    yield Button(tr("fotos dos selos"), classes="b_selos")
         yield Divisor("capa", classes="div_capa")
         yield FaixasAlbum(classes="lista faixas")
 
@@ -1580,6 +1754,11 @@ class PainelAlbum(Vertical):
     def _cortar(self, e):
         e.stop()
         self.app.corta_silencio(self.album)
+
+    @on(Button.Pressed, ".b_selos")
+    def _selos(self, e):
+        e.stop()
+        self.app.pede_selos(self.album)
 
     @on(OptionList.OptionSelected, ".faixas")
     def _daqui(self, e):
@@ -1883,9 +2062,9 @@ class FotoCelular(ModalScreen):
     Devolve {"artista", "album", "codigo"} (pelo nome), a lista das fotos, "arquivo" ou None."""
     BINDINGS = [Binding("escape", "dismiss(None)", tr("voltar"))]
 
-    def __init__(self, titulo, dica, cores, foto=True):
+    def __init__(self, titulo, dica, cores, foto=True, passos=None):
         super().__init__()
-        self.titulo, self.dica, self.cores, self.foto = titulo, dica, cores, foto
+        self.titulo, self.dica, self.cores, self.foto, self.passos = titulo, dica, cores, foto, passos or []
         self.proc, self.fotos = None, []
         self.pasta = disco.CACHE / "fotos-celular" / time.strftime("%Y%m%d-%H%M%S")
 
@@ -1905,6 +2084,9 @@ class FotoCelular(ModalScreen):
                 return
             yield Static(tr("ou pela foto: aponte a câmera do celular para o código, as fotos chegam aqui."),
                          classes="nota", id="qr_dica")
+            if self.passos:
+                yield Static(tr("o celular pede, nesta ordem: {x}; depois, se quiser, a capa.",
+                                x=", ".join(self.passos)), classes="nota")
             yield Static(tr("abrindo…"), id="qr_codigo")
             yield Static(id="qr_url", classes="nota")
             yield Static(tr("aguardando fotos…"), id="qr_estado")
@@ -1924,6 +2106,7 @@ class FotoCelular(ModalScreen):
             if time.time() - d.stat().st_mtime > 86400:  # fotos de buscas antigas
                 shutil.rmtree(d, ignore_errors=True)
         cmd = [*CMD_DISCO, "recebe-fotos", f"--pasta={self.pasta}", f"--dica={self.dica}",
+               *([f"--passos={'|'.join(self.passos)}", f"--max={len(self.passos) + 1}"] if self.passos else []),
                "--cores=" + ",".join(self.cores[k] for k in ("fundo", "borda", "texto", "destaque"))]
         self.proc = subprocess.Popen(cmd, env=AMBIENTE, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                      stderr=subprocess.DEVNULL, text=True)
@@ -2145,6 +2328,12 @@ class Discos(App):
     #cx_rotulo { width: auto; color: $text-muted; margin-right: 1; }
     #cx_sep { width: auto; color: $borda-suave; margin-right: 1; }
     #cx_texto { width: 1fr; }
+    #caixa_radio { height: 3; border: heavy $borda-suave; padding: 0 1; }
+    #rd_icone { width: auto; color: $text-muted; margin-right: 1; }
+    #rd_icone.ar { color: #d9534f; text-style: bold; }
+    #rd_rotulo { width: auto; color: $text-muted; margin-right: 1; }
+    #rd_texto { width: 1fr; }
+    #rd_chat { max-height: 9; margin-top: 1; }
     #disco_nada .acoes { margin-top: 1; }
     #dvd_formatos { display: none; }
     #dvd_formatos.ativa { display: block; }
@@ -2197,7 +2386,7 @@ class Discos(App):
     .barra .t_barra { width: 7; color: $text-muted; text-align: right; }
     .barra Bar { width: 1fr; }
     #log { height: 4; }
-    Confirma, Pergunta, PedeNome, Ficha, EditaFicha, FotoCelular, DadosDaFoto { align: center middle; }
+    Confirma, Pergunta, PedeNome, Ficha, EditaFicha, FotoCelular, DadosDaFoto, Radio { align: center middle; }
     #caixa.editor { width: 90; max-width: 95%; }
     DadosDaFoto #caixa.editor { width: 110; }
     .editor .ed_linha { height: 1; margin-top: 1; }
@@ -2348,6 +2537,7 @@ class Discos(App):
     #np_a_seguir { width: 1fr; color: $text-muted; text-wrap: nowrap; text-overflow: ellipsis; }
     #np_mini_tarefa { width: auto; margin-left: 2; color: $success; }
     #idioma_lista { height: auto; max-height: 8; }
+    #leitor_lista { height: auto; max-height: 8; }
     """
 
     def __init__(self):
@@ -2401,6 +2591,7 @@ class Discos(App):
         # o player de um vinil: lista à esquerda, o disco com a arte no selo girando à direita
         self.np_vinil_modo, self.np_selo, self.vinil_png, self.vinil_tam = False, None, {}, None
         self.vinil_k, self._vinil_mostrado = 0, None
+        self.radio = {}  # proc, fonte, url, nomes, erro
         self._menu_com_fila, self._larg_fila = False, 0
         self.fase_scan, self.np_titulo_txt = 0, ""
         self.lista_auto = False  # lista de álbuns recolhida sozinha (fora dela, dentro de um álbum)
@@ -2434,6 +2625,7 @@ class Discos(App):
             with Vertical(id="lateral"):
                 yield Menu(id="menu")
                 yield CaixaDrive(id="caixa_drive")
+                yield CaixaRadio(id="caixa_radio")
             yield Divisor("menu", id="div_menu")
             with ContentSwitcher(initial="albuns", id="paginas"):
                 with Vertical(id="disco", classes="pagina"):
@@ -2490,6 +2682,8 @@ class Discos(App):
                             yield Button(tr("remover"), id="b_pl_apagar")
                         yield FaixasPlaylist(id="pl_faixas", classes="lista")
                 with Rolagem(id="cd", classes="pagina"):
+                    with Horizontal(classes="acoes"):  # antes de gravar: que disco é este
+                        yield Button(tr("buscar por nome ou foto"), variant="primary", id="b_cd_foto")
                     with Horizontal(classes="linha"):
                         yield Label(tr("edição"))
                         yield Select([], classes="compacto", prompt=tr("coloque um CD de áudio"), id="c_edicao")
@@ -2505,6 +2699,13 @@ class Discos(App):
                         yield Button(tr("todas / nenhuma"), id="b_todas")
                     yield SelectionList(id="c_faixas")
                 with Rolagem(id="vinil", classes="pagina"):
+                    # antes de tudo: quantos discos e que disco é este (a busca pede um selo por lado)
+                    with Horizontal(classes="linha"):
+                        yield Label(tr("lados"))
+                        yield Select([(tr("{n}  (1 disco)", n=n) if n == 2 else tr("{n}  ({d} discos)", n=n, d=n // 2), n) for n in (2, 4, 6, 8)],
+                                     value=2, allow_blank=False, classes="compacto", id="v_nlados")
+                    with Horizontal(classes="acoes"):
+                        yield Button(tr("buscar por nome ou foto"), variant="primary", id="v_foto")
                     with Horizontal(classes="linha"):
                         yield Label(tr("entrada"))
                         yield Select([], classes="compacto", prompt=tr("nenhuma entrada de áudio"), id="v_entrada")
@@ -2518,7 +2719,6 @@ class Discos(App):
                     yield Static(id="v_medidor")
                     with Horizontal(classes="acoes"):
                         yield Button(tr("↺ testar o nível de novo"), id="v_zera")
-                        yield Button(tr("buscar por nome ou foto"), id="v_foto")
                     with Horizontal(classes="linha", id="v_linha_edicao"):
                         yield Label(tr("edição"))
                         yield Select([], classes="compacto", prompt="—", id="v_edicao")
@@ -2531,10 +2731,6 @@ class Discos(App):
                     with Horizontal(classes="linha"):
                         yield Label(tr("ano"))
                         yield Input(classes="compacto", id="v_ano", max_length=4)
-                    with Horizontal(classes="linha"):
-                        yield Label(tr("lados"))
-                        yield Select([(tr("{n}  (1 disco)", n=n) if n == 2 else tr("{n}  ({d} discos)", n=n, d=n // 2), n) for n in (2, 4, 6, 8)],
-                                     value=2, allow_blank=False, classes="compacto", id="v_nlados")
                     with Horizontal(classes="linha"):
                         yield Label(tr("gravar"))
                         yield Select([], classes="compacto", prompt="—", id="v_lado")
@@ -2603,6 +2799,11 @@ class Discos(App):
                 with Vertical(id="idioma", classes="pagina"):
                     yield Static(tr("enter troca o idioma. a interface reinicia e abre de novo aqui."), classes="explica")
                     yield OptionList(id="idioma_lista", classes="lista")
+                with Vertical(id="leitor", classes="pagina"):
+                    yield Static(tr("o modelo do Ollama que lê as fotos de capas e selos. os maiores leem melhor, "
+                                    "mas demoram mais e ocupam mais memória. enter escolhe."), classes="explica")
+                    yield OptionList(id="leitor_lista", classes="lista")
+                    yield Static(id="leitor_nota", classes="nota")
                 with Rolagem(id="ajuda", classes="pagina"):
                     yield Static(escape(manual().lstrip("\n")).replace("{VERSAO}", VERSAO).replace(
                         "{README}", "[@click=app.abre_readme]github.com/fdemacedof/rokuon[/]"), id="manual")
@@ -2660,6 +2861,7 @@ class Discos(App):
         self.monta_cores()
         self.monta_fontes()
         self.monta_idiomas()
+        self.monta_leitores()
         self.ajusta_layout()
         for p in self.paineis():
             self.mostra_album(p, None)
@@ -2691,6 +2893,13 @@ class Discos(App):
                 cap.wait(timeout=10)
             except subprocess.TimeoutExpired:
                 cap.kill()
+        rad = self.radio.get("proc")
+        if rad and rad is not True and rad.poll() is None:  # a Funnel precisa fechar: nada fica aberto para fora
+            self.para_captura(rad)
+            try:
+                rad.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                rad.terminate()
         for proc in list(FILHOS):  # uma busca de ficha pode levar meio minuto: não segura a saída
             proc.kill()
 
@@ -2813,7 +3022,10 @@ class Discos(App):
     def on_descendant_focus(self, _):
         """Fora da navegação da biblioteca (dentro de um álbum), a lista de álbuns se recolhe;
         volta ao voltar para ela ou para o menu."""
-        f = self.focused
+        try:
+            f = self.focused
+        except Exception:  # fechando com uma janela aberta (Textual 2): já não há tela
+            return
         if f is None or self.screen is not self.screen_stack[0]:
             return
         if any(isinstance(a, EscolhaPlaylist) for a in f.ancestors_with_self):
@@ -2963,6 +3175,7 @@ class Discos(App):
             "cores": "#cores_paleta",
             "fonte": "#fonte_lista",
             "idioma": "#idioma_lista",
+            "leitor": "#leitor_lista",
             "ajuda": "#ajuda",
         }.get(pagina)
         if pagina == "disco":
@@ -3260,6 +3473,36 @@ class Discos(App):
         if self.ponte:
             self.ponte.manda(fonte=escolha)
 
+    # ---------- busca por foto: o modelo ----------
+
+    MODELOS = [(disco.MODELOS_VISAO[0], tr("rápido (4B, cabe na placa de vídeo)")),
+               (disco.MODELOS_VISAO[1], tr("melhor (8B)")),
+               (disco.MODELOS_VISAO[2], tr("o mais forte (30B, na memória RAM; leva minutos)"))]
+
+    def monta_leitores(self):
+        lista = self.w("#leitor_lista", OptionList)
+        lista.clear_options()
+        lista.add_options([f"[b]● {nome}[/b]" if m == disco.MODELO_VISAO else f"  {nome}" for m, nome in self.MODELOS])
+        lista.highlighted = next((k for k, (m, _) in enumerate(self.MODELOS) if m == disco.MODELO_VISAO), 0)
+        usado = self.leitor
+        if usado and usado != disco.MODELO_VISAO:
+            nota = tr("o escolhido não está instalado (ollama pull {m}); por enquanto a busca usa o {u}.",
+                      m=disco.MODELO_VISAO, u=usado)
+        elif not usado:
+            nota = tr("a busca por foto precisa do Ollama rodando, com o modelo {m}.", m=disco.MODELO_VISAO)
+        else:
+            nota = ""
+        self.w("#leitor_nota", Static).update(escape(nota))
+
+    @on(OptionList.OptionSelected, "#leitor_lista")
+    def escolhe_leitor(self, e):
+        novo = self.MODELOS[e.option_index][0]
+        self.cfg["modelo_visao"] = novo
+        grava_config(self.cfg)
+        disco.MODELO_VISAO = novo  # o disco lê a mesma configuração a cada busca
+        self.monta_leitores()
+        self.checa_leitor()
+
     # ---------- idioma ----------
 
     def monta_idiomas(self):
@@ -3476,6 +3719,7 @@ class Discos(App):
 
     def leitor_chegou(self, modelo):
         self.leitor = modelo
+        self.monta_leitores()
         for p in ("#painel_cd", "#painel_bib"):
             self.botoes_foto(self.w(p, PainelAlbum))
         self.atualiza_vinil()
@@ -3503,14 +3747,14 @@ class Discos(App):
             return
         self.fotos_do_disco(tr("buscar o CD"), tr("capa, contracapa, encarte ou o disco"), self.busca_foto)
 
-    def fotos_do_disco(self, titulo, dica, recebeu):
+    def fotos_do_disco(self, titulo, dica, recebeu, passos=None):
         """Primeiro o celular (QR); embaixo, os arquivos do computador."""
         def resp(r):
             if r == "arquivo":
                 self.pede_arquivo(f"{titulo} ({dica})", recebeu, varios=True)
             elif r:
                 recebeu(r)
-        self.push_screen(FotoCelular(titulo, dica, self.cfg["cores"], foto=bool(self.leitor)), resp)
+        self.push_screen(FotoCelular(titulo, dica, self.cfg["cores"], foto=bool(self.leitor), passos=passos), resp)
 
     def soltou(self, caminhos):
         """Arquivos arrastados para a janela (ou colados no terminal): fotos do CD no drive ou,
@@ -3671,6 +3915,121 @@ class Discos(App):
         caminhos = [urllib.parse.unquote(p[7:]) if p.startswith("file://") else p for p in partes]
         if caminhos and all(os.path.isfile(c) for c in caminhos):
             self.soltou(caminhos)
+
+    # ---------- rádio ----------
+
+    def liga_radio(self, fonte):
+        if self.radio.get("proc"):
+            return
+        args = ["radio", "--publico",
+                "--cores=" + ",".join(self.cfg["cores"][k] for k in ("fundo", "borda", "texto", "destaque"))]
+        if fonte == "vinil":
+            # o som vem da gravação (ou do medidor, que fica ligado enquanto a rádio está no ar):
+            # um programa só abre a entrada, e dá para gravar com a rádio no ar
+            if not disco.RadioSaida.pode() or not (self.entrada_vinil() or self.vin["entradas"]):
+                self.notify(tr("nenhuma entrada de áudio encontrada."), severity="warning")
+                return
+            args += [f"--entrada=captura:{disco.socket_radio()}"]
+        else:
+            args += ["--entrada=tocando"]
+        self.radio = {"fonte": fonte, "proc": True}
+        self.abre_radio(args)
+        self.confere_medidor()
+        self.atualiza_caixa_radio()
+
+    @work(thread=True, group="radio")
+    def abre_radio(self, args):
+        proc = subprocess.Popen([*CMD_DISCO, *args], env=AMBIENTE, stdin=subprocess.PIPE,
+                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        self.radio["proc"] = proc
+        self.call_from_thread(self.radio_info)
+        for linha in proc.stdout:
+            try:
+                d = json.loads(linha)
+            except ValueError:
+                continue
+            self.call_from_thread(self.radio_evento, d)
+        proc.wait()
+        self.call_from_thread(self.radio_fim, proc)
+
+    def radio_evento(self, d):
+        ev = d.get("ev")
+        if ev == "no_ar":
+            self.radio["url"] = d["url"]
+        elif ev == "ouvintes":
+            self.radio["nomes"] = d.get("nomes") or []
+        elif ev == "chat":
+            self.radio.setdefault("chat", []).append({**d, "hora": time.strftime("%H:%M")})
+            if not d.get("dono") and not isinstance(self.screen, Radio):  # com a janela fechada: um aviso
+                self.notify(f"((·)) {escape(d.get('quem', ''))}: {escape(d.get('texto', ''))}", timeout=8)
+        elif ev == "erro":
+            self.radio["erro"] = msg(d.get("texto", ""))
+            self.notify(tr("rádio: {x}", x=minuscula(self.radio["erro"])), severity="error")
+        self.atualiza_caixa_radio()
+
+    def radio_fim(self, proc):
+        if self.radio.get("proc") is not proc:
+            return
+        erro = self.radio.get("erro")
+        self.radio = {"erro": erro} if erro else {}
+        self.atualiza_caixa_radio()
+        self.confere_medidor()  # a entrada do vinil está livre de novo
+
+    def desliga_radio(self):
+        proc = self.radio.get("proc")
+        if proc and proc is not True:
+            self.para_captura(proc)  # manda "para": a Funnel fecha e a página avisa "fora do ar"
+
+    def radio_chat(self, texto):
+        """Você respondendo no chat da rádio, com o seu nome."""
+        proc = self.radio.get("proc")
+        if not proc or proc is True or proc.poll() is not None:
+            return
+        import pwd
+        try:
+            p = pwd.getpwuid(os.getuid())
+            nome = (p.pw_gecos.split(",")[0].strip() or p.pw_name).split()[0]
+            nome = nome[:1].upper() + nome[1:]
+        except (KeyError, IndexError):
+            nome = "rokuon"
+        try:
+            proc.stdin.write(json.dumps({"chat": texto, "quem": nome}) + "\n")
+            proc.stdin.flush()
+        except (OSError, ValueError):
+            pass
+
+    def radio_info(self):
+        """Conta para a página o que está tocando."""
+        proc = self.radio.get("proc")
+        if not proc or proc is True or proc.poll() is not None:
+            return
+        if self.radio.get("fonte") == "vinil":
+            selos = self.vin.get("selos") or {}
+            d = {"titulo": self.w("#v_album").value.strip(), "artista": self.w("#v_artista").value.strip(),
+                 "faixa": tr("lado {x}", x=self.gravando) if self.gravando else "",
+                 "capa": selos.get(self.gravando) or next(iter(selos.values()), None)}
+        elif self.fila:
+            f = self.fila.atual()
+            alb = self.album_de(f) or {}
+            d = {"titulo": alb.get("album") or "", "artista": dado(f.get("artista") or alb.get("artista") or ""),
+                 "faixa": dado(f.get("titulo") or ""), "capa": alb.get("capa")}
+        else:
+            d = {"titulo": "", "artista": "", "faixa": "", "capa": None}
+        try:
+            proc.stdin.write(json.dumps(d) + "\n")
+            proc.stdin.flush()
+        except (OSError, ValueError):
+            pass
+
+    def atualiza_caixa_radio(self):
+        r, caixa = self.radio, self.w("#caixa_radio", CaixaRadio)
+        if r.get("proc"):
+            quem = r.get("nomes") or []
+            caixa.mostra(("● " + ", ".join(quem)) if quem else tr("no ar"), no_ar=True)
+        else:
+            caixa.mostra("OFF")
+        if isinstance(self.screen, Radio):
+            self.screen.atualiza()
 
     def atualiza_caixa_drive(self):
         """入 ON com o drive vazio (ou a bandeja aberta), 切 OFF sem drive; com disco, o título."""
@@ -4162,6 +4521,7 @@ class Discos(App):
             q(b).display = bool(alb)
         # um vinil do catálogo: tirar o silêncio das pontas dos lados (os gravados antes do corte atual)
         q(".b_cortar").display = bool(alb) and bool(alb.get("vinil")) and painel.id == "painel_bib"
+        q(".b_selos").display = bool(alb) and bool(alb.get("vinil")) and painel.id == "painel_bib"
         if not alb:
             vazio = painel.id == "painel_bib"
             q(".nome").update(tr("nenhum álbum ainda") if vazio else "")
@@ -4883,6 +5243,7 @@ class Discos(App):
         self.depois_de_trocar()
 
     def depois_de_trocar(self):
+        self.radio_info()
         self.atualiza_tocando()
         self.marca_tocando()
         if bool(self.fila) != self._menu_com_fila:  # "Tocando agora" entra ou sai do menu
@@ -5140,13 +5501,15 @@ class Discos(App):
             "artista": marca.get("artista") or dado(f.get("artista", "")), "album": dado(f.get("album", ""))},
             bool(self.fila.proxima()), self.seg, self.volume / 100)
 
-    def selo_de(self, alb):
-        """A arte do selo: selo.jpg (ou .png) na pasta do álbum, se houver; senão a capa."""
-        capa = (alb or {}).get("capa")
-        if not capa:
+    def selo_de(self, alb, lado=None):
+        """A arte do selo: a foto do selo do lado que toca (selo-A.jpg), selo.jpg (ou .png) na pasta
+        do álbum, se houver; senão a capa."""
+        alb = alb or {}
+        pasta = Path(alb["pasta"]) if alb.get("pasta") else Path(alb["capa"]).parent if alb.get("capa") else None
+        if not pasta:
             return None
-        return next((str(c) for c in (Path(capa).with_name("selo.jpg"), Path(capa).with_name("selo.png"))
-                     if c.exists()), capa)
+        nomes = ([f"selo-{lado}.jpg"] if lado else []) + ["selo.jpg", "selo.png"]
+        return next((str(pasta / n) for n in nomes if (pasta / n).exists()), alb.get("capa"))
 
     def pede_disco_vinil(self):
         selo = self.np_selo
@@ -5278,11 +5641,12 @@ class Discos(App):
                                                 else dado(f["artista"])))
             alb = self.album_de(f)
             self.aplica_modo_np(bool(f.get("lado")))
-            self.np_alb, self.np_selo = alb, self.selo_de(alb)
+            self.np_alb, self.np_selo = alb, self.selo_de(alb, f.get("lado"))
             if vir:
                 vir["mostrado"] = None
             self.mostra_visual()
-            cred = self.creditos_faixa(f, alb)[:5]
+            # no vinil, o espaço é das músicas do lado (os créditos ficam na ficha técnica)
+            cred = [] if f.get("lado") else self.creditos_faixa(f, alb)[:5]
             papeis = [escape(minuscula(dado(p))) for p, _ in cred]
             col = max([14] + [cell_len(p) + 2 for p in papeis])  # o nome nunca encosta no papel
             texto_cred = "\n".join(f"[dim]{ajusta(p, col)}[/]{escape(v)}" for p, (_, v) in zip(papeis, cred))
@@ -5777,6 +6141,34 @@ class Discos(App):
         """Manda para a lixeira (dá para desfazer pelo Arquivos). Devolve o erro, ou None."""
         return disco.plat.lixeira(caminho)
 
+    def pede_selos(self, alb):
+        """As fotos dos selos de um vinil do catálogo, um lado por foto: viram a arte que gira no player."""
+        pasta = Path(alb["pasta"])
+        letras = sorted({m[1] for f in pasta.glob("Lado *.flac") if (m := re.fullmatch(r"Lado ([A-L])\.flac", f.name))}) \
+            or ["A", "B"]
+
+        def chegou(fotos):
+            if not isinstance(fotos, list):
+                return
+            self.recorta_selos(alb, dict(zip(letras, fotos)))
+        self.fotos_do_disco(tr("selos de {x}", x=dado(alb["album"])), tr("o rótulo do centro, um lado por foto"),
+                            chegou, passos=[tr("selo do lado {x}", x=x) for x in letras])
+
+    @work(thread=True, group="selos")
+    def recorta_selos(self, alb, selos):
+        ev, _ = roda_json("selos", alb["pasta"], *(f"{x}={f}" for x, f in selos.items()))
+        self.call_from_thread(self.selos_prontos, alb, ev.get("feitos") or [], len(selos))
+
+    def selos_prontos(self, alb, feitos, n):
+        if feitos:
+            self.vinil_png.clear()  # o disco que gira é desenhado de novo, com os selos
+            self.notify(tr("selos prontos: {x}", x=", ".join(tr("lado {x}", x=x) for x in feitos)))
+        if len(feitos) < n:
+            self.notify(tr("não deu para achar o selo em todas as fotos: tire de mais perto, com o selo inteiro."),
+                        severity="warning")
+        if self.np_alb is alb or (self.np_alb and self.np_alb.get("pasta") == alb.get("pasta")):
+            self.atualiza_tocando()
+
     def corta_silencio(self, alb):
         if not alb or not alb.get("faixas") or self.ocupado():
             return
@@ -6136,6 +6528,8 @@ class Discos(App):
         _, bits, taxa, _ = next((x for x in self.QUALIDADES if x[0] == q), self.QUALIDADES[0])
         args = ["grava-vinil", f"--entrada={ent['id']}", f"--taxa={taxa}", f"--bits={bits}"]
         args += [] if self.w("#v_subsonico", Checkbox).value else ["--sem-subsonico"]
+        if disco.RadioSaida.pode():  # a rádio pode entrar no ar no meio de um lado
+            args.append(f"--radio={disco.socket_radio()}")
         return args + ([f"--saida={saida}"] if saida else [])
 
     def confere_medidor(self):
@@ -6144,7 +6538,8 @@ class Discos(App):
         if not self.vin["entradas"] and self.w("#paginas").current == "vinil" and not self.vin.get("lendo"):
             self.vin["lendo"] = True
             self.le_entradas()
-        quer = (self.w("#paginas").current == "vinil" and not self.np_aberto and not self.gravando
+        no_ar = self.radio.get("fonte") == "vinil"  # a rádio do vinil ouve pelo medidor
+        quer = (((self.w("#paginas").current == "vinil" and not self.np_aberto) or no_ar) and not self.gravando
                 and not self.vin.get("falhou")  # depois de um erro, só religa quando algo mudar
                 and self.entrada_vinil() is not None and isinstance(self.w("#v_qualidade", Select).value, str))
         cap = self.captura
@@ -6217,6 +6612,7 @@ class Discos(App):
                          " clipou em {n} momentos: baixe o ganho e grave de novo.", d['clipes'])
             self.notify(escape(aviso), severity="warning" if d.get("clipes") else "information", timeout=10)
             self.gravando = None
+            self.radio_info()
             self.proximo_lado()
         elif d.get("ev") == "erro":
             if proc is not self.proc_grav:
@@ -6231,6 +6627,7 @@ class Discos(App):
             if self.gravando:  # morreu gravando, sem o "gravado"
                 self.notify(tr("a gravação do lado {x} parou.", x=self.gravando), severity="error")
                 self.gravando = None
+                self.radio_info()
         self.vin_nivel = None
         self.atualiza_vinil()
 
@@ -6359,6 +6756,7 @@ class Discos(App):
             Path(self.vin["sessao"]).mkdir(parents=True, exist_ok=True)
         self.gravando, self.vin_maximo = lado, None
         self.atualiza_vinil()
+        self.radio_info()
         # regravando: a versão anterior fica até a nova terminar (e então vai para a lixeira)
         nome = f"lado-{lado}.novo.flac" if lado in self.vin["gravados"] else f"lado-{lado}.flac"
         self.comeca_gravacao(self.args_captura(str(Path(self.vin["sessao"]) / nome)))
@@ -6391,7 +6789,7 @@ class Discos(App):
                 if erro:
                     self.notify(tr("erro: {x}. nada foi apagado.", x=escape(minuscula(erro))), severity="error")
                     return
-            self.vin.update(sessao=None, gravados={})
+            self.vin.update(sessao=None, gravados={}, selos={})
             self.proximo_lado()
             self.notify(tr("a gravação foi para a lixeira."))
         lados = [x for x in self.letras_vinil() if x in self.vin["gravados"]]
@@ -6403,13 +6801,27 @@ class Discos(App):
 
     # --- a ficha: pela foto (capa, contracapa ou selo) ou à mão ---
 
+    @on(Button.Pressed, "#b_cd_foto")
+    def foto_cd(self):
+        if self.info.get("tipo") != "cd":
+            self.notify(tr("coloque o CD no drive para buscar pela foto."), severity="warning")
+            return
+        self.pede_fotos()
+
     @on(Button.Pressed, "#v_foto")
     def foto_vinil(self):
-        self.fotos_do_disco(tr("buscar o vinil"), tr("capa, contracapa ou o selo do disco"), self.busca_foto_vinil)
+        self.fotos_do_disco(tr("buscar o vinil"), tr("primeiro os selos (o rótulo do centro), um lado por foto"),
+                            self.busca_foto_vinil, passos=[tr("selo do lado {x}", x=x) for x in self.letras_vinil()])
 
     def busca_foto_vinil(self, fotos):
         if not fotos or self.lendo_foto:
             return
+        if isinstance(fotos, list):  # as primeiras são os selos, na ordem dos lados: giram no player
+            letras = self.letras_vinil()
+            self.vin["selos"] = dict(zip(letras, fotos))
+            # o modelo lê até 3 fotos: os selos do primeiro disco e a capa, se veio (os outros selos
+            # só giram no player)
+            fotos = (fotos[:2] + fotos[len(letras):])[:disco.MAX_FOTOS]
         busca = self.args_busca(fotos)
         if busca is None:
             return
@@ -6518,6 +6930,7 @@ class Discos(App):
                  "ano": self.w("#v_ano").value.strip(), "mbid": ed.get("id"), "selo": ed.get("selo", ""),
                  "catalogo": ed.get("catalogo", ""), "cortar": True, "creditos": ed.get("creditos"),
                  "fonte": ed.get("fonte") or ed.get("url"), "capa_url": ed.get("capa_url"),
+                 "selos": {x: f for x, f in (self.vin.get("selos") or {}).items() if x in letras},
                  "lados": [{"lado": x, "arq": grav[x]["arq"], "faixas": lados.get(x, [])} for x in letras]}
         faltam = [x for x in self.letras_vinil() if x not in grav]
         arq = Path(self.vin["sessao"]) / "ficha.json"
@@ -6537,7 +6950,7 @@ class Discos(App):
         """O álbum foi para o catálogo: a gravação bruta da sessão pode sair."""
         if self.vin["sessao"]:
             shutil.rmtree(self.vin["sessao"], ignore_errors=True)
-        self.vin.update(sessao=None, gravados={}, edicoes=[])
+        self.vin.update(sessao=None, gravados={}, edicoes=[], selos={})
         self.w("#v_edicao", Select).set_options([])
         self.w("#v_linha_edicao").display = False
         for c in ("#v_artista", "#v_album", "#v_ano"):

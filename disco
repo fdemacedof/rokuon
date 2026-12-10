@@ -893,6 +893,82 @@ def svg_brilho():
             f'{gomo(-1.1, -0.55)}{gomo(2.04, 2.59)}<circle cx="64" cy="64" r="24.5" fill="#000" fill-opacity="0"/></svg>')
 
 
+def acha_selo(img):
+    """(cx, cy, r) do selo (o rótulo de papel) numa foto do disco, em pixels da imagem; None se não
+    dá para achar (selo preto, foto escura). O selo é a mancha clara em volta do centro, dentro do
+    vinil escuro; se ele toma a foto inteira (uma foto de perto, já centrada), o círculo inscrito."""
+    from collections import deque
+    from PIL import ImageFilter, ImageOps
+    W, H = img.size
+    k = 320 / max(W, H)
+    p = ImageOps.grayscale(img).resize((max(1, round(W * k)), max(1, round(H * k)))).filter(ImageFilter.MedianFilter(5))
+    w, h = p.size
+    px = p.load()
+    hist = p.histogram()
+    total, soma = w * h, sum(i * n for i, n in enumerate(hist))
+    melhor, limiar, acum, s_acum = 0, 128, 0, 0
+    for t in range(256):  # Otsu: o limiar que melhor separa o vinil do papel
+        acum += hist[t]
+        s_acum += t * hist[t]
+        if not acum or acum == total:
+            continue
+        m0, m1 = s_acum / acum, (soma - s_acum) / (total - acum)
+        v = acum * (total - acum) * (m0 - m1) ** 2
+        if v > melhor:
+            melhor, limiar = v, t
+    claro = lambda x, y: px[x, y] > limiar
+    if sum(claro(x, y) for x in range(0, w, 4) for y in range(0, h, 4)) > 0.85 * (w // 4 + 1) * (h // 4 + 1):
+        return W / 2, H / 2, min(W, H) / 2  # quase tudo claro: a foto é do selo, de perto
+    cx0, cy0 = w // 2, h // 2
+    inicio = None
+    for raio in range(0, min(w, h) // 4, 2):  # o ponto claro mais perto do centro (o furo é escuro)
+        for dx, dy in ((raio, 0), (-raio, 0), (0, raio), (0, -raio), (raio, raio), (-raio, -raio), (raio, -raio), (-raio, raio)):
+            x, y = cx0 + dx, cy0 + dy
+            if 0 <= x < w and 0 <= y < h and claro(x, y):
+                inicio = (x, y)
+                break
+        if inicio:
+            break
+    if not inicio:
+        return None
+    visto, fila, pontos = {inicio}, deque([inicio]), []
+    while fila:
+        x, y = fila.popleft()
+        pontos.append((x, y))
+        for v in ((x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1)):
+            if v not in visto and 0 <= v[0] < w and 0 <= v[1] < h and claro(*v):
+                visto.add(v)
+                fila.append(v)
+    xs, ys = sorted(x for x, _ in pontos), sorted(y for _, y in pontos)
+    corta = lambda v, q: v[min(len(v) - 1, int(q * len(v)))]
+    x0, x1, y0, y1 = corta(xs, .01), corta(xs, .99), corta(ys, .01), corta(ys, .99)  # sem os fiapos do brilho
+    r = ((x1 - x0) + (y1 - y0)) / 4
+    bordas = (x0 <= 1) + (y0 <= 1) + (x1 >= w - 2) + (y1 >= h - 2)
+    if bordas >= 2:
+        return W / 2, H / 2, min(W, H) / 2
+    if r < min(w, h) * 0.08 or len(pontos) < 0.55 * 3.1416 * r * r:  # pequeno demais ou longe de redondo
+        return None
+    return (x0 + x1) / 2 / k, (y0 + y1) / 2 / k, r / k
+
+
+def recorta_selo(arq, saida, lado=800):
+    """Recorta o selo da foto num quadrado (JPEG de `lado` pixels) para o disco que gira no player.
+    Devolve True se achou o selo; sem ele, não grava nada."""
+    from PIL import Image, ImageOps
+    try:
+        with Image.open(arq) as img:
+            img = ImageOps.exif_transpose(img).convert("RGB")
+    except (OSError, ValueError):
+        return False
+    achou = acha_selo(img)
+    if not achou:
+        return False
+    cx, cy, r = achou
+    img.crop((round(cx - r), round(cy - r), round(cx + r), round(cy + r))).resize((lado, lado), Image.LANCZOS) \
+        .save(saida, "JPEG", quality=90)
+    return True
+
+
 def disco_vinil(selo, lado=1024):
     """O disco que gira no player de um vinil, com a arte no selo (a foto do selo, se houver;
     senão a capa): (PNG do disco, PNG do brilho), guardados no cache."""
@@ -1002,6 +1078,55 @@ def cmd_entradas(a):
               f"{', '.join(f'{t / 1000:g}' for t in e['taxas'])} kHz)")
 
 
+def socket_radio():
+    """Onde a rádio espera o som do toca-discos (um socket local, só deste usuário)."""
+    base = Path(os.environ.get("XDG_RUNTIME_DIR") or CACHE)
+    return str(base / ("rokuon-radio-sandbox.sock" if os.environ.get("ROKUON_SANDBOX") else "rokuon-radio.sock"))
+
+
+class RadioSaida:
+    """O lado da gravação: manda o som (S16LE, 44,1 kHz, estéreo) para a rádio, se ela está no ar.
+    Nunca espera: sem a rádio, ou com ela lenta, o pedaço se perde e a gravação segue. Pacotes
+    inteiros (SEQPACKET): um pedaço perdido não desalinha as amostras do resto."""
+
+    @staticmethod
+    def pode():
+        import socket
+        return sys.platform.startswith("linux") and hasattr(socket, "SOCK_SEQPACKET")
+
+    def __init__(self, caminho):
+        self.caminho, self.sock, self.tentou = caminho, None, 0.0
+
+    def manda(self, dados):
+        import socket
+        if self.sock is None:
+            agora = time.monotonic()
+            if agora - self.tentou < 1:  # a rádio não está no ar: tenta de novo a cada segundo
+                return
+            self.tentou = agora
+            try:
+                s = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+                s.setblocking(False)
+                s.connect(self.caminho)
+                self.sock = s
+            except OSError:
+                return
+        try:
+            self.sock.send(dados)
+        except BlockingIOError:
+            pass  # a rádio está atrasada: esse pedaço fica de fora
+        except OSError:
+            self.fecha()
+
+    def fecha(self):
+        if self.sock:
+            try:
+                self.sock.close()
+            except OSError:
+                pass
+        self.sock = None
+
+
 def cmd_grava_vinil(a):
     """Mede o nível da entrada e, com --saida, grava um lado em FLAC. A contagem começa quando a
     agulha arranha o disco (o silêncio antes sai na montagem) e silêncios não encerram: para
@@ -1017,15 +1142,28 @@ def cmd_grava_vinil(a):
     filtro = "" if a.sem_subsonico else "audiocheblimit mode=high-pass cutoff=20 poles=4 ! "
     saida = (f"audioconvert ! audio/x-raw,format={'S16LE' if a.bits == 16 else 'S24LE'} ! flacenc ! "
              f"filesink name=saida" if a.saida else "fakesink sync=false")
+    radio = RadioSaida(a.radio) if a.radio and RadioSaida.pode() else None
     if a.entrada.startswith("arquivo:"):  # testes: um arquivo no lugar da interface, lido sem esperar
-        origem = f"filesrc location={json.dumps(a.entrada[8:])} ! decodebin ! audioconvert ! audioresample ! " \
-                 f"audio/x-raw,rate={a.taxa},channels=2"
+        origem = f"filesrc location={json.dumps(a.entrada[8:], ensure_ascii=False)} ! decodebin ! audioconvert ! " \
+                 f"audioresample ! audio/x-raw,rate={a.taxa},channels=2" + (" ! identity sync=true" if radio else "")
     else:
         origem = f"{plat.fonte_entrada(a.entrada)} ! audio/x-raw,format={formato},rate={a.taxa},channels=2"
+    # com a rádio: uma cópia do som vai para ela por um galho que descarta em vez de esperar
+    # (fila com vazamento e appsink que joga fora): a gravação nunca espera pela rádio
+    galho = (" tee name=t ! queue ! " + saida + " t. ! queue leaky=downstream max-size-buffers=0 max-size-bytes=0 "
+             "max-size-time=500000000 ! audioconvert ! audioresample ! audio/x-raw,format=S16LE,rate=44100,"
+             "channels=2,layout=interleaved ! appsink name=radio emit-signals=true sync=false drop=true max-buffers=20"
+             ) if radio else " " + saida
     p = Gst.parse_launch(f"{origem} ! audioconvert ! audio/x-raw,format=F32LE ! {filtro}"
-                         f"level name=nivel interval={int(PASSO_NIVEL * Gst.SECOND)} ! {saida}")
+                         f"level name=nivel interval={int(PASSO_NIVEL * Gst.SECOND)} !{galho}")
     if a.saida:
         p.get_by_name("saida").set_property("location", a.saida)
+    if radio:
+        def para_radio(s):
+            buf = s.emit("pull-sample").get_buffer()
+            radio.manda(buf.extract_dup(0, buf.get_size()))
+            return Gst.FlowReturn.OK
+        p.get_by_name("radio").connect("new-sample", para_radio)
     estado = {"rms": [], "pico": [], "clipes": 0, "parando": False, "erro": None,
               "agulha": None, "piso": None, "sozinho": False}
     laco = GLib.MainLoop()
@@ -1094,6 +1232,8 @@ def cmd_grava_vinil(a):
         laco.run()
     finally:
         p.set_state(Gst.State.NULL)
+        if radio:
+            radio.fecha()
     if estado["erro"]:
         raise Erro(estado["erro"])
     if a.saida:
@@ -1429,6 +1569,9 @@ def cmd_finaliza_vinil(a):
         baixa_capa_mb(d["mbid"], pasta / "cover.jpg")  # a capa da edição, no Cover Art Archive
     if d.get("capa_url") and not any((pasta / f"cover{e}").exists() for e in (".jpg", ".png")):
         baixa_url(d["capa_url"], pasta / "cover")  # a do Discogs ou da Wikipédia
+    for letra, foto in (d.get("selos") or {}).items():  # a foto do selo de cada lado gira no player
+        if re.fullmatch(r"[A-L]", letra) and foto and Path(foto).is_file():
+            recorta_selo(foto, pasta / f"selo-{letra}.jpg")
     grava_creditos_vinil(d, pasta, [lado["lado"] for _, lado, *_ in planos])
     termina(f"{len(planos)} lado{'s' * (len(planos) != 1)} no catálogo.", pasta)
 
@@ -1748,7 +1891,23 @@ def cmd_ficha(a):
 # ---------- busca por foto: capa, encarte ou o próprio CD, lidos por um modelo local ----------
 
 OLLAMA = (os.environ.get("ROKUON_OLLAMA") or "http://127.0.0.1:11434").rstrip("/")
-MODELO_VISAO = os.environ.get("ROKUON_MODELO") or "qwen3-vl:4b-instruct"
+# os modelos de visão do Ollama para a busca por foto, do mais leve ao mais forte (e mais lento)
+MODELOS_VISAO = ["qwen3-vl:4b-instruct", "qwen3-vl:8b-instruct", "qwen3-vl:30b-a3b-instruct"]
+
+
+def modelo_escolhido():
+    """O modelo da variável ROKUON_MODELO ou o das Configurações (config.json); senão, o de 8B."""
+    if os.environ.get("ROKUON_MODELO"):
+        return os.environ["ROKUON_MODELO"]
+    try:
+        cfg = json.loads((Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+                          / "rokuon" / "config.json").read_text())
+        return cfg.get("modelo_visao") or MODELOS_VISAO[1]
+    except (OSError, ValueError, AttributeError):
+        return MODELOS_VISAO[1]
+
+
+MODELO_VISAO = modelo_escolhido()
 MAX_FOTOS = 3
 FOLGA_DURACAO = 5  # diferença média, em segundos por faixa, que ainda conta como o mesmo disco
 
@@ -1769,13 +1928,15 @@ PROMPT_VINIL = PROMPT_FOTO.replace(
     "fotos de um disco de vinil (LP ou compacto): a capa, a contracapa, o encarte ou o selo de papel "
     "no centro do disco").replace(
     "(senão null).", "(senão null), e a posição: lado e número como impressos (\"A1\", \"B3\"; se o selo "
-    "diz só o lado, a letra dele e a ordem: \"A1\", \"A2\"...), ou null.")
+    "diz só o lado, a letra dele e a ordem: \"A1\", \"A2\"...), ou null.") + """
+
+No selo do centro: a foto pode estar girada ou de cabeça para baixo; leia o texto em qualquer direção. A gravadora costuma ser o logotipo (Deutsche Grammophon, Philips, Odeon, RCA Victor...). O número de catálogo fica perto do furo ou de "STEREO" (ex.: "415 348-1", "6349 017"); copie-o inteiro. Nomes de série ou coleção ("Série Branca", "Coleção...") não são o título nem fazem parte do catálogo. Se o selo não traz o título do disco, use o da obra principal (ex.: "Sinfonia Nº 4 em fá menor, Op. 36"); em música clássica, o artista é quem toca ou rege (orquestra, regente, solista); se só aparece o compositor, use o compositor."""
 
 _TEXTO = {"type": ["string", "null"]}
 ESQUEMA_FOTO = {
     "type": "object",
     "properties": {**{k: _TEXTO for k in ("artista", "album", "ano", "gravadora", "catalogo", "codigo_barras")},
-                   "faixas": {"type": "array", "items": {
+                   "faixas": {"type": "array", "maxItems": 24, "items": {  # sem repetir faixas para sempre
                        "type": "object", "properties": {"titulo": {"type": "string"}, "artista": _TEXTO,
                                                         "autoria": _TEXTO, "pos": _TEXTO},
                        "required": ["titulo", "artista", "autoria", "pos"]}}},
@@ -1790,7 +1951,11 @@ def modelo_visao():
             nomes = {m.get("name", "") for m in json.load(r).get("models", [])}
     except (OSError, ValueError, AttributeError):
         return None
-    return MODELO_VISAO if MODELO_VISAO in nomes or f"{MODELO_VISAO}:latest" in nomes else None
+    tem = lambda m: m in nomes or f"{m}:latest" in nomes
+    if tem(MODELO_VISAO):
+        return MODELO_VISAO
+    # o escolhido não está instalado: um dos outros, do 8B para baixo e depois o maior
+    return next((m for m in (MODELOS_VISAO[1], MODELOS_VISAO[0], *MODELOS_VISAO[2:]) if tem(m)), None)
 
 
 def foto_b64(arq, lado):
@@ -1851,12 +2016,12 @@ def le_fotos(arqs, prompt=PROMPT_FOTO):
     lado = 1600 if len(arqs) == 1 else 1280  # várias fotos grandes não cabem no contexto do modelo
     corpo = json.dumps({
         "model": modelo, "stream": False, "think": False, "keep_alive": "1m",  # não fica ocupando a GPU
-        "format": ESQUEMA_FOTO, "options": {"temperature": 0, "num_ctx": 8192},
+        "format": ESQUEMA_FOTO, "options": {"temperature": 0, "num_ctx": 8192, "num_predict": 2048, "repeat_penalty": 1.05},  # sem laço sem fim
         "messages": [{"role": "user", "content": prompt, "images": [foto_b64(a, lado) for a in arqs]}],
     }).encode()
     req = urllib.request.Request(OLLAMA + "/api/chat", data=corpo, headers={"Content-Type": "application/json"})
     try:
-        with urllib.request.urlopen(req, timeout=300) as r:
+        with urllib.request.urlopen(req, timeout=900 if "30b" in modelo else 300) as r:  # o 30B roda na RAM
             texto = (json.load(r).get("message") or {}).get("content", "")
     except urllib.error.HTTPError as e:
         try:
@@ -2496,18 +2661,22 @@ def busca_discogs(lido, limite=3):
         if lido.get("artista") and lido["artista"].casefold() not in ("vários", "varios", "various"):
             q["artist"] = lido["artista"]
         buscas.append((q, 0))
-    pontos, album = {}, simples(lido.get("album", ""))
+    pontos, album, selo = {}, simples(lido.get("album", "")), simples(lido.get("gravadora") or "")
     so_num = lambda c: re.sub(r"\W", "", (c or "").casefold())
     for q, bonus in buscas:
         d = pede_discogs("database/search", type="release", format="Vinyl", per_page=15, **q) or {}
         for k, r in enumerate(d.get("results") or []):
             titulo = simples((r.get("title") or "").split(" - ", 1)[-1])
             igual = bool(album and titulo and (album in titulo or titulo in album))
-            if "catno" in q and so_num(r.get("catno")) != so_num(q["catno"]) and not igual:
-                continue  # a busca por catálogo do Discogs é aproximada: "SBR-235035" não é "235035"
-            if "barcode" not in q and album and not igual:
-                continue  # tem de ser o mesmo disco
+            # a busca por catálogo do Discogs é aproximada: "SBR-235035" não é "235035", mas
+            # "415 348-1 GH" é "415 348-1" com o código da prensagem
+            mesmo_cat = "catno" in q and so_num(r.get("catno")).startswith(so_num(q["catno"]))
+            if "catno" in q and not mesmo_cat and not igual:
+                continue
+            if "barcode" not in q and not mesmo_cat and album and not igual:
+                continue  # tem de ser o mesmo disco (o catálogo igual já diz que é)
             mais = 20 if igual else 0
+            mais += 20 if selo and any(selo in simples(x) or simples(x) in selo for x in r.get("label") or []) else 0
             mais += 10 if lido.get("ano") and str(r.get("year") or "") == lido["ano"] else 0
             mais += 10 if "LP" in (r.get("format") or []) else 0
             pontos[r["id"]] = pontos.get(r["id"], 0) + 60 - 2 * k + bonus + mais
@@ -2649,6 +2818,7 @@ button:disabled{opacity:.35}input{display:none}
 border:2px solid @BORDA@}#estado{min-height:1.4em;opacity:.75}
 </style></head><body><main>
 <div class="logo">録音 ROKUON</div><h1>fotos do disco</h1><p class="nota">@DICA@ · até @MAX@ fotos</p>
+<p id="passo"></p>
 <label class="um" id="l1">◉ tirar foto<input id="cam" type="file" accept="image/*" capture="environment"></label>
 <label>▦ escolher da galeria<input id="gal" type="file" accept="image/*" multiple></label>
 <div id="fotos"></div><div id="estado"></div>
@@ -2656,7 +2826,10 @@ border:2px solid @BORDA@}#estado{min-height:1.4em;opacity:.75}
 </main><script>
 const base=location.pathname.replace(/\\/$/,""),MAX=@MAX@,fotos=document.getElementById("fotos"),
 est=document.getElementById("estado"),ok=document.getElementById("pronto");let n=0,subindo=0;
-function mostra(){ok.disabled=!n||subindo>0;est.textContent=subindo?"enviando…":n?n+" de "+MAX+" fotos no computador":""}
+const PASSOS=@PASSOS@,passo=document.getElementById("passo");
+function mostra(){ok.disabled=!n||subindo>0;est.textContent=subindo?"enviando…":n?n+" de "+MAX+" fotos no computador":"";
+const k=n+subindo;passo.innerHTML=!PASSOS.length?"":k<PASSOS.length?"agora: <b>"+PASSOS[k]+"</b>":
+"mais fotos? a capa ou a contracapa ajudam (opcional)"}mostra();
 async function manda(f){if(n+subindo>=MAX){est.textContent="no máximo "+MAX+" fotos";return}
 subindo++;mostra();const im=document.createElement("img");im.src=URL.createObjectURL(f);im.style.opacity=.4;
 fotos.appendChild(im);try{const r=await fetch(base+"/foto",{method:"POST",body:f,headers:{"Content-Type":f.type||"image/jpeg"}});
@@ -2696,7 +2869,9 @@ def cmd_recebe_fotos(a):
     pagina = idiomas.pagina_fotos(PAGINA_FOTOS)
     for k, v in {"FUNDO": cores["fundo"], "TEXTO": cores["texto"], "BORDA": cores["borda"],
                  "DESTAQUE": cores["destaque"], "SOBRE": "#000" if lum(cores["destaque"]) > .6 else "#fff",
-                 "MAX": str(a.max), "DICA": (a.dica or "capa, contracapa ou o disco").replace("<", "")}.items():
+                 "MAX": str(a.max), "DICA": (a.dica or "capa, contracapa ou o disco").replace("<", ""),
+                 "PASSOS": json.dumps([p.replace("<", "") for p in (a.passos or "").split("|") if p.strip()],
+                                      ensure_ascii=False).replace("</", "<\\/")}.items():
         pagina = pagina.replace(f"@{k}@", v)
     pagina = pagina.encode()
     recebidas, fim = [], {"pronto": False}
@@ -2777,6 +2952,443 @@ def cmd_recebe_fotos(a):
     except KeyboardInterrupt:
         pass
     servidor.shutdown()
+
+
+PORTA_RADIO = 8766
+AMIGOS_RADIO = ENV_ROKUON.parent / "radio-amigos.json"
+PORTA_FUNNEL = 10000  # uma das portas que a Funnel aceita (443 é do "tailscale serve", 8443 do Meus Vinis)
+
+PAGINA_RADIO = """<!doctype html><html lang="pt-br"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>rádio</title><style>
+body{margin:0;background:@FUNDO@;color:@TEXTO@;font:16px/1.4 monospace;display:flex;justify-content:center}
+main{max-width:420px;width:100%;padding:24px 16px;text-align:center}
+img{width:100%;aspect-ratio:1;object-fit:cover;border:2px solid @BORDA@;background:#000}
+h1{font-size:1.1em;margin:16px 0 4px}p{margin:4px 0;opacity:.8}
+button{margin-top:20px;width:100%;padding:14px;font:inherit;font-weight:bold;border:0;
+background:@DESTAQUE@;color:@SOBRE@;cursor:pointer}small{display:block;margin-top:14px;opacity:.6}
+#chat{margin-top:22px;text-align:left;border-top:2px solid @BORDA@;padding-top:10px}
+#msgs{max-height:40vh;overflow-y:auto;overflow-wrap:anywhere}#msgs div{margin:4px 0}
+#msgs b{color:@BORDA@}#msgs .dono b{color:@DESTAQUE@}#msgs .hora{opacity:.5;font-size:.85em}
+#f{display:flex;gap:8px;margin-top:8px}#txt{flex:1;min-width:0;padding:10px;font:inherit;background:transparent;
+color:@TEXTO@;border:2px solid @BORDA@}#f button{margin:0;width:auto;padding:10px 14px}
+</style></head><body><main><img id="capa" alt=""><h1 id="titulo">rádio</h1><p id="artista"></p>
+<p id="faixa"></p><button id="b">▶ ouvir</button><small id="ouv"></small>
+<audio id="a" preload="none"></audio>
+<section id="chat"><div id="msgs"></div><form id="f"><input id="txt" maxlength="300" autocomplete="off"
+placeholder="mensagem"><button>enviar</button></form></section></main><script>
+const a=document.getElementById("a"),b=document.getElementById("b");let capa="";
+b.onclick=()=>{if(a.paused){a.src="som?"+Date.now();a.play();b.textContent="■ parar"}
+ else{a.pause();a.removeAttribute("src");a.load();b.textContent="▶ ouvir"}};
+a.onerror=()=>{b.textContent="▶ ouvir"};
+async function agora(){try{const d=await (await fetch("agora",{cache:"no-store"})).json();
+ for(const k of ["titulo","artista","faixa"])document.getElementById(k).textContent=d[k]||"";
+ if(d.capa!==capa){capa=d.capa;document.getElementById("capa").src=capa?"capa?"+capa:""}
+ document.getElementById("ouv").textContent=d.no_ar?((d.quem||[]).length?"ouvindo: "+d.quem.join(", "):""):"fora do ar";
+ document.title=d.titulo||"rádio"}catch(e){}}
+agora();setInterval(agora,5000);
+const msgs=document.getElementById("msgs"),txt=document.getElementById("txt");let ult=0;
+async function chat(){try{const d=await (await fetch("chat?desde="+ult,{cache:"no-store"})).json();
+ const embaixo=msgs.scrollHeight-msgs.scrollTop-msgs.clientHeight<30;
+ for(const m of d.msgs){ult=m.n;const l=document.createElement("div");if(m.dono)l.className="dono";
+  const h=document.createElement("span");h.className="hora";h.textContent=m.hora+" ";
+  const q=document.createElement("b");q.textContent=m.quem+(m.dono?" ♪":"")+": ";
+  l.append(h,q,document.createTextNode(m.texto));msgs.append(l)}
+ if(d.msgs.length&&embaixo)msgs.scrollTop=msgs.scrollHeight}catch(e){}}
+chat();setInterval(chat,2500);
+document.getElementById("f").onsubmit=async e=>{e.preventDefault();const t=txt.value.trim();if(!t)return;
+ txt.value="";try{const r=await fetch("chat",{method:"POST",headers:{"Content-Type":"application/json"},
+ body:JSON.stringify({texto:t})});if(r.status==429){txt.value=t}chat()}catch(e){txt.value=t}};
+</script></body></html>"""
+
+
+def amigos_radio():
+    """{nome: sha256 do token} dos amigos que podem ouvir a rádio. Só o hash fica guardado."""
+    try:
+        return json.loads(AMIGOS_RADIO.read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def hash_token(token):
+    import hashlib
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def url_radio(publico=True, porta=None):
+    """Começo do link da rádio: o nome do computador na Tailscale (Funnel) ou o IP na rede de casa."""
+    if publico:
+        r = subprocess.run(["tailscale", "status", "--json"], capture_output=True, text=True, timeout=15)
+        try:
+            return f"https://{json.loads(r.stdout)['Self']['DNSName'].rstrip('.')}:{PORTA_FUNNEL}"
+        except (ValueError, KeyError):
+            raise Erro("a Tailscale não respondeu: ela está ligada?")
+    ip = ip_local()
+    if not ip or ip.startswith("127."):
+        raise Erro("o computador não está numa rede: conecte o Wi-Fi ou o cabo.")
+    return f"http://{ip}:{porta}"
+
+
+def cmd_radio_amigos(a):
+    """Lista, cadastra (--novo) ou tira (--tira) quem pode ouvir a rádio. Cada amigo tem o próprio
+    link; o token aparece só ao cadastrar (no disco fica o hash), e cadastrar de novo troca o link."""
+    import secrets
+    amigos = amigos_radio()
+    if a.novo or a.tira:
+        nome = (a.novo or a.tira).strip()
+        if a.tira and amigos.pop(nome, None) is None:
+            raise Erro(f"{nome} não está na lista.")
+        token = secrets.token_urlsafe(16) if a.novo else None
+        if token:
+            amigos[nome] = hash_token(token)
+        AMIGOS_RADIO.parent.mkdir(parents=True, exist_ok=True)
+        tmp = AMIGOS_RADIO.with_suffix(".tmp")
+        tmp.write_text(json.dumps(amigos, ensure_ascii=False, indent=1))
+        tmp.chmod(0o600)
+        tmp.replace(AMIGOS_RADIO)
+        if token:
+            url = f"{url_radio()}/R/{token}/"
+            evento("amigo", nome=nome, url=url) if JSON else print(
+                f"link de {nome} (guarde: ele não aparece de novo):\n{url}")
+        else:
+            evento("amigo", nome=nome, url=None) if JSON else print(f"{nome} não ouve mais a rádio.")
+        return
+    evento("amigos", nomes=sorted(amigos)) if JSON else print(
+        "\n".join(sorted(amigos)) or "ninguém ainda: disco radio-amigos --novo NOME")
+
+
+class RadioEntrada:
+    """O lado da rádio: recebe o som da gravação pelo socket e o põe no appsrc. Entre uma captura e
+    outra (o medidor fecha, o lado começa), o silêncio tapa o buraco: quem ouve não cai."""
+    SILENCIO = bytes(44100 * 4 // 20)  # 50 ms de S16LE estéreo
+
+    def __init__(self, caminho, fonte, Gst):
+        import socket
+        import threading
+        self.caminho, self.fonte, self.Gst = caminho, fonte, Gst
+        self.ultimo, self.fim = 0.0, threading.Event()
+        try:
+            os.unlink(caminho)  # sobra de uma rádio que não fechou direito
+        except OSError:
+            pass
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+        antes = os.umask(0o177)  # só este usuário fala com a rádio
+        try:
+            self.sock.bind(caminho)
+        finally:
+            os.umask(antes)
+        self.sock.listen(4)
+        threading.Thread(target=self.aceita, daemon=True).start()
+        threading.Thread(target=self.tapa, daemon=True).start()
+
+    def poe(self, dados):
+        self.fonte.emit("push-buffer", self.Gst.Buffer.new_wrapped(dados))
+
+    def aceita(self):
+        import threading
+        while not self.fim.is_set():
+            try:
+                con, _ = self.sock.accept()
+            except OSError:
+                return
+            threading.Thread(target=self.le, args=(con,), daemon=True).start()
+
+    def le(self, con):
+        with con:
+            while not self.fim.is_set():
+                try:
+                    dados = con.recv(1 << 16)
+                except OSError:
+                    return
+                if not dados:
+                    return
+                self.ultimo = time.monotonic()
+                self.poe(dados[:len(dados) // 4 * 4])
+
+    def tapa(self):
+        while not self.fim.wait(0.05):
+            if time.monotonic() - self.ultimo > 0.3:
+                self.poe(self.SILENCIO)
+
+    def fecha(self):
+        self.fim.set()
+        try:
+            self.sock.close()
+            os.unlink(self.caminho)
+        except OSError:
+            pass
+
+
+def cmd_radio(a):
+    """Transmite a entrada (o toca-discos) em MP3 numa página com link secreto, até 'para' no stdin.
+    Com --publico, o link sai pela Funnel da Tailscale (dá para abrir de qualquer lugar); sem ele,
+    só na rede de casa. Linhas JSON no stdin trocam o que a página mostra: {titulo, artista, faixa, capa}."""
+    import http.server
+    import queue
+    import secrets
+    import threading
+    Gst = inicia_gst()
+    from gi.repository import GLib
+    teste = a.entrada.startswith("arquivo:")
+    if teste:  # um arquivo no lugar da interface, tocado no tempo real
+        origem = f"filesrc location={json.dumps(a.entrada[8:], ensure_ascii=False)} ! decodebin"
+    elif a.entrada == "tocando":  # o que sai no som do computador: o CD, o catálogo
+        origem = "pulsesrc device=@DEFAULT_MONITOR@"
+    elif a.entrada.startswith("captura:"):  # o toca-discos, pela gravação (grava-vinil --radio)
+        origem = ("appsrc name=fonte is-live=true format=time do-timestamp=true "
+                  "caps=audio/x-raw,format=S16LE,rate=44100,channels=2,layout=interleaved")
+    else:
+        origem = f"{plat.fonte_entrada(a.entrada)} ! audio/x-raw,rate={a.taxa},channels=2"
+    p = Gst.parse_launch(f"{origem} ! audioconvert ! audioresample ! audio/x-raw,rate=44100,channels=2 ! "
+                         f"lamemp3enc target=bitrate bitrate={a.kbps} cbr=true ! "
+                         f"appsink name=s emit-signals=true sync={'true' if teste else 'false'} max-buffers=50 drop=true")
+    amigos = amigos_radio()
+    if not amigos:
+        raise Erro("ninguém pode ouvir ainda: cadastre um amigo com  disco radio-amigos --novo NOME")
+    vivos = {"mtime": None, "quem": {}}
+
+    def quem_e(token):
+        """O nome do amigo dono do token, pela lista de agora (tirar um amigo vale na hora); senão None."""
+        try:
+            mt = AMIGOS_RADIO.stat().st_mtime
+        except OSError:
+            mt = 0
+        if mt != vivos["mtime"]:
+            vivos.update(mtime=mt, quem={h: n for n, h in amigos_radio().items()})
+        return vivos["quem"].get(hash_token(token))
+
+    agora = {"titulo": a.titulo or "", "artista": a.artista or "", "faixa": "", "capa": "", "no_ar": True}
+    conversa, falou = [], {}  # as mensagens desta transmissão; quando cada um falou por último
+
+    def fala(quem, texto, dono=False):
+        """Uma mensagem no chat: o nome vem do link de quem mandou (ou é o seu), nunca do texto."""
+        texto = re.sub(r"[\x00-\x1f\x7f]+", " ", str(texto or "")).strip()[:300]
+        if not texto:
+            return False
+        with trava:
+            conversa.append({"n": len(conversa) + 1, "quem": quem, "texto": texto, "dono": dono,
+                             "hora": time.strftime("%H:%M")})
+            del conversa[:-200]
+        evento("chat", quem=quem, texto=texto, dono=dono) if JSON else print(f"{quem}: {texto}", flush=True)
+        return True
+    capa = {"arq": a.capa}
+    ouvintes, trava = [], threading.Lock()
+    cores = dict(zip(("fundo", "borda", "texto", "destaque"), (a.cores or "#151515,#00c0c0,#00e000,#0050c0").split(",")))
+    lum = lambda h: sum(int(h[i:i + 2], 16) * k for i, k in ((1, .299), (3, .587), (5, .114))) / 255
+    pagina = PAGINA_RADIO
+    for k, v in {"FUNDO": cores["fundo"], "TEXTO": cores["texto"], "BORDA": cores["borda"],
+                 "DESTAQUE": cores["destaque"], "SOBRE": "#000" if lum(cores["destaque"]) > .6 else "#fff"}.items():
+        pagina = pagina.replace(f"@{k}@", v)
+    pagina = pagina.encode()
+
+    def marca_capa():
+        arq = capa["arq"]
+        agora["capa"] = f"{int(Path(arq).stat().st_mtime)}{abs(hash(arq)) % 10000}" if arq and Path(arq).is_file() else ""
+
+    marca_capa()
+
+    def amostra(s):
+        buf = s.emit("pull-sample").get_buffer()
+        dados = buf.extract_dup(0, buf.get_size())
+        with trava:
+            for item in list(ouvintes):
+                q = item[1]
+                try:
+                    q.put_nowait(dados)
+                except queue.Full:  # rede lenta demais: esse ouvinte cai e a página reconecta
+                    ouvintes.remove(item)
+                    try:
+                        q.get_nowait()  # abre lugar para o aviso de fim
+                    except queue.Empty:
+                        pass
+                    q.put_nowait(None)
+        return Gst.FlowReturn.OK
+
+    p.get_by_name("s").connect("new-sample", amostra)
+    captura = RadioEntrada(a.entrada[8:], p.get_by_name("fonte"), Gst) if a.entrada.startswith("captura:") else None
+
+    class Pedido(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *x):
+            pass
+
+        def responde(self, cod, corpo=b"", tipo="text/plain; charset=utf-8"):
+            self.send_response(cod)
+            self.send_header("Content-Type", tipo)
+            self.send_header("Content-Length", str(len(corpo)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(corpo)
+
+        def amigo(self):
+            """(nome, token, o resto do caminho) de um link válido; senão (None, ...)."""
+            partes = self.path.split("?")[0].strip("/").split("/")
+            if len(partes) < 2 or partes[0] != "R":
+                return None, "", ""
+            # o hash é a busca, então a comparação não vaza o token pelo tempo
+            return quem_e(partes[1]), partes[1], "/".join(partes[2:])
+
+        def do_POST(self):
+            nome, _, onde = self.amigo()
+            tam = int(self.headers.get("Content-Length") or 0)
+            if nome is None or onde != "chat" or tam > 4000:
+                self.close_connection = True
+                return self.responde(404 if nome is None else 413)
+            try:
+                d = json.loads(self.rfile.read(tam) or b"{}")
+            except ValueError:
+                return self.responde(400)
+            if time.monotonic() - falou.get(nome, 0) < 1:
+                return self.responde(429, "devagar: uma mensagem por segundo.".encode())
+            falou[nome] = time.monotonic()
+            return self.responde(200 if fala(nome, d.get("texto") if isinstance(d, dict) else "") else 400)
+
+        def do_GET(self):
+            nome, token, onde = self.amigo()
+            if nome is None:
+                return self.responde(404)
+            if onde == "":
+                return self.responde(200, pagina, "text/html; charset=utf-8")
+            if onde == "chat":
+                desde = re.search(r"[?&]desde=(\d+)", self.path)
+                desde = int(desde[1]) if desde else 0
+                with trava:
+                    novas = [m for m in conversa if m["n"] > desde][-100:]
+                return self.responde(200, json.dumps({"eu": nome, "msgs": novas}, ensure_ascii=False).encode(),
+                                     "application/json; charset=utf-8")
+            if onde == "agora":
+                with trava:
+                    d = {**agora, "ouvintes": len(ouvintes), "quem": sorted({n for n, _ in ouvintes})}
+                return self.responde(200, json.dumps(d).encode(), "application/json")
+            if onde == "capa" and agora["capa"]:
+                arq = Path(capa["arq"])
+                tipo = "image/png" if arq.suffix.lower() == ".png" else "image/jpeg"
+                return self.responde(200, arq.read_bytes(), tipo)
+            if onde != "som":
+                return self.responde(404)
+            q = queue.Queue(maxsize=200)  # ~ 5 s de folga
+            self.send_response(200)
+            self.send_header("Content-Type", "audio/mpeg")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            item = (nome, q)
+            with trava:
+                ouvintes.append(item)
+                nomes = sorted({n for n, _ in ouvintes})
+            evento("ouvintes", n=len(nomes), nomes=nomes) if JSON else print(f"{nome} entrou", flush=True)
+            try:
+                k = 0
+                while (dados := q.get()) is not None:
+                    self.wfile.write(dados)
+                    k += 1
+                    if k % 200 == 0 and quem_e(token) != nome:  # tirado da lista no meio da música
+                        break
+            except OSError:
+                pass
+            finally:
+                with trava:
+                    if item in ouvintes:
+                        ouvintes.remove(item)
+                    nomes = sorted({n for n, _ in ouvintes})
+                evento("ouvintes", n=len(nomes), nomes=nomes) if JSON else print(f"{nome} saiu", flush=True)
+
+    servidor = None
+    for porta in range(a.porta, a.porta + 10):
+        try:
+            servidor = http.server.ThreadingHTTPServer(("127.0.0.1" if a.publico else "0.0.0.0", porta), Pedido)
+            break
+        except OSError:
+            continue
+    if not servidor:
+        raise Erro(f"nenhuma porta livre entre {a.porta} e {a.porta + 9}.")
+    servidor.daemon_threads = True
+    threading.Thread(target=servidor.serve_forever, daemon=True).start()
+
+    funnel = False
+    try:
+        if a.publico:
+            r = subprocess.run(["tailscale", "funnel", "--bg", f"--https={PORTA_FUNNEL}",
+                                f"http://127.0.0.1:{servidor.server_port}"], capture_output=True, text=True, timeout=30)
+            if r.returncode:
+                raise Erro("a Funnel da Tailscale não abriu: " + (r.stderr or r.stdout).strip().splitlines()[-1]
+                           + "\n(talvez falte: sudo tailscale set --operator=$USER)")
+            funnel = True
+        url = url_radio(a.publico, servidor.server_port)
+
+        laco = GLib.MainLoop()
+        erro = {}
+
+        def mensagem(_, m):
+            if m.type == Gst.MessageType.ERROR:
+                erro["msg"] = m.parse_error()[0].message
+                laco.quit()
+            elif m.type == Gst.MessageType.EOS and teste:  # o arquivo de teste toca em volta
+                p.seek_simple(Gst.Format.TIME, Gst.SeekFlags.FLUSH, 0)
+            elif m.type == Gst.MessageType.EOS:
+                laco.quit()
+
+        bus = p.get_bus()
+        bus.add_signal_watch()
+        bus.connect("message", mensagem)
+
+        def le_stdin():
+            for linha in sys.stdin:
+                linha = linha.strip()
+                if linha == "para" or (not JSON and not linha):
+                    break
+                try:
+                    d = json.loads(linha)
+                except ValueError:
+                    continue
+                if "chat" in d:  # você respondendo, pelo rokuon
+                    fala(str(d.get("quem") or "rokuon")[:40], d["chat"], dono=True)
+                    continue
+                with trava:
+                    for k in ("titulo", "artista", "faixa"):
+                        if k in d:
+                            agora[k] = str(d[k] or "")
+                    if "capa" in d:
+                        capa["arq"] = d["capa"]
+                        marca_capa()
+            GLib.idle_add(laco.quit)
+
+        threading.Thread(target=le_stdin, daemon=True).start()
+        import signal
+        signal.signal(signal.SIGTERM, lambda *_: GLib.idle_add(laco.quit))  # a Funnel fecha no finally
+        p.set_state(Gst.State.PLAYING)
+        if JSON:
+            evento("no_ar", url=url, publico=bool(a.publico), amigos=sorted(amigos))
+        else:
+            print(f"no ar em {url} para {', '.join(sorted(amigos))}\n(enter para parar)", flush=True)
+        try:
+            laco.run()
+        except KeyboardInterrupt:
+            pass
+        p.set_state(Gst.State.NULL)
+        if erro:
+            raise Erro("a entrada parou: " + erro["msg"])
+    finally:
+        with trava:
+            agora["no_ar"] = False
+            for _, q in ouvintes:
+                try:
+                    q.put_nowait(None)
+                except queue.Full:
+                    pass
+        servidor.shutdown()
+        if captura:
+            captura.fecha()
+        if funnel:  # nada fica aberto para fora depois de parar
+            subprocess.run(["tailscale", "funnel", f"--https={PORTA_FUNNEL}", "off"], capture_output=True, timeout=30)
+
+
+def cmd_selos(a):
+    """Recorta as fotos dos selos (LETRA=foto) em selo-LETRA.jpg na pasta do álbum: a arte que gira no player."""
+    feitos = []
+    for x in a.fotos:
+        letra, sep, foto = x.partition("=")
+        if sep and re.fullmatch(r"[A-L]", letra) and recorta_selo(foto, Path(a.pasta) / f"selo-{letra}.jpg"):
+            feitos.append(letra)
+    evento("selos", feitos=feitos, n=len(a.fotos)) if JSON else print(
+        f"selos recortados: {', '.join(feitos) or 'nenhum'}")
 
 
 def cmd_leitor(a):
@@ -3774,6 +4386,7 @@ def main():
     x.add_argument("--bits", type=int, choices=(16, 24), default=24)
     x.add_argument("--saida", help="arquivo FLAC do lado; sem ele, só mede o nível")
     x.add_argument("--sem-subsonico", action="store_true", help="não corta o ronco abaixo de 20 Hz")
+    x.add_argument("--radio", metavar="SOCKET", help="manda uma cópia do som para a rádio, se ela está no ar")
     x = novo("niveis", lambda a: print(json.dumps({"rms": niveis_arquivo(inicia_gst(), a.arq)})),
              "o nível de um FLAC a cada 0,1 s, em JSON (usado pelo recorta-lado)")
     x.add_argument("arq")
@@ -3788,7 +4401,25 @@ def main():
     x.add_argument("--porta", type=int, default=PORTA_FOTOS)
     x.add_argument("--max", type=int, default=MAX_FOTOS)
     x.add_argument("--dica", help="o que fotografar (aparece na página)")
+    x.add_argument("--passos", help="as fotos pedidas uma a uma, separadas por | (ex.: selo do lado A|selo do lado B)")
     x.add_argument("--cores", help="fundo,borda,texto,destaque em #rrggbb (as do tema)")
+    x = novo("radio", cmd_radio, "transmite o toca-discos ao vivo numa página com link secreto ('para' no stdin)")
+    x.add_argument("--entrada", required=True, help="id da entrada, tocando (o som do computador), captura:<socket> (o vinil, pela gravação) ou arquivo:<caminho>")
+    x.add_argument("--taxa", type=int, default=48000)
+    x.add_argument("--kbps", type=int, default=192)
+    x.add_argument("--porta", type=int, default=PORTA_RADIO)
+    x.add_argument("--publico", action="store_true", help="link pela Funnel da Tailscale, fora da rede de casa")
+    x.add_argument("--titulo")
+    x.add_argument("--artista")
+    x.add_argument("--capa", help="imagem JPEG ou PNG")
+    x.add_argument("--cores", help="fundo,borda,texto,destaque em #rrggbb (as do tema)")
+    x = novo("radio-amigos", cmd_radio_amigos, "quem pode ouvir a rádio: cada amigo tem o próprio link")
+    g = x.add_mutually_exclusive_group()
+    g.add_argument("--novo", metavar="NOME", help="cadastra (ou troca o link de) um amigo e mostra o link")
+    g.add_argument("--tira", metavar="NOME", help="o link desse amigo para de funcionar")
+    x = novo("selos", cmd_selos, "recorta as fotos dos selos de um vinil para o disco que gira no player")
+    x.add_argument("pasta", help="a pasta do álbum")
+    x.add_argument("fotos", nargs="+", help="LETRA=foto (ex.: A=selo1.jpg B=selo2.jpg)")
     novo("motor", cmd_motor, "tocador usado pela interface (comandos JSON no stdin)")
     x = novo("tocar-dvd", cmd_tocar_dvd, "abre o DVD, uma ISO ou um vídeo no VLC (dvdplay)")
     x.add_argument("arquivo", nargs="?")

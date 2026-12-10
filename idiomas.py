@@ -585,6 +585,58 @@ TEXTOS = {
     "âmbar escuro": ("dark amber", "濃い琥珀"), "sépia": ("sepia", "セピア"), "ferrugem escura": ("dark rust", "濃い錆"),
     "berinjela": ("eggplant", "茄子"), "cinza claro": ("light gray", "薄い灰"), "claro": ("light", "明るい"), "salmão": ("salmon", "サーモン"),
     "escuro": ("dark", "濃い"),
+    # rádio para os amigos
+    "rádio": ("radio", "ラジオ"),
+    "no ar": ("on air", "放送中"),
+    "fora do ar": ("off air", "停止中"),
+    "■ sair do ar": ("■ go off air", "■ 放送を止める"),
+    "● entrar no ar": ("● go on air", "● 放送を始める"),
+    "[b]rádio para os amigos[/b]": ("[b]radio for friends[/b]", "[b]友だち向けラジオ[/b]"),
+    "cada amigo tem o próprio link; só quem tem um link ouve. o link vale até você tirar o amigo.": (
+        "each friend has their own link; only people with a link can listen. a link works until you remove the friend.",
+        "友だちごとに専用のリンクがあり、リンクを持つ人だけが聴けます。友だちを外すまで有効です。"),
+    "o que toca aqui (CD, catálogo)": ("what plays here (CD, catalog)", "ここで再生中の音 (CD・カタログ)"),
+    "vinil ({x})": ("vinyl ({x})", "レコード ({x})"),
+    "[b]amigos[/b]": ("[b]friends[/b]", "[b]友だち[/b]"),
+    "nome do amigo": ("friend's name", "友だちの名前"),
+    "tirar": ("remove", "外す"),
+    "+ link novo": ("+ new link", "+ 新しいリンク"),
+    "[b]no ar[/b] · ouvindo: {x}": ("[b]on air[/b] · listening: {x}", "[b]放送中[/b] · 聴いている人: {x}"),
+    "[b]no ar[/b] · ninguém ouvindo ainda": ("[b]on air[/b] · nobody listening yet", "[b]放送中[/b] · まだ誰も聴いていません"),
+    "[dim]ninguém ainda: escreva um nome e gere o link.[/]": ("[dim]nobody yet: type a name and make the link.[/]",
+                                                              "[dim]まだいません。名前を入れてリンクを作ってください。[/]"),
+    "link de {n} (só aparece agora; mande só para essa pessoa):\n{u}": (
+        "{n}'s link (shown only now; send it only to them):\n{u}", "{n} のリンク (表示は今回だけ。本人だけに送ってください):\n{u}"),
+    "o link de {n} não funciona mais.": ("{n}'s link no longer works.", "{n} のリンクは無効になりました。"),
+    "nenhuma entrada de áudio encontrada.": ("no audio input found.", "オーディオ入力が見つかりません。"),
+    "rádio: {x}": ("radio: {x}", "ラジオ: {x}"),
+    "responder no chat…": ("reply in the chat…", "チャットで返信…"),
+    "[dim]chat: as mensagens dos amigos aparecem aqui.[/]": ("[dim]chat: your friends' messages show up here.[/]",
+                                                             "[dim]チャット: 友だちのメッセージはここに表示されます。[/]"),
+    # os selos do vinil
+    "selos de {x}": ("labels of {x}", "{x} のレーベル"),
+    "o rótulo do centro, um lado por foto": ("the center label, one side per photo", "中央のレーベル、片面ずつ 1 枚"),
+    "primeiro os selos (o rótulo do centro), um lado por foto": ("first the labels (the center sticker), one side per photo",
+                                                                  "まずレーベル (中央のラベル) を片面ずつ 1 枚"),
+    "selos prontos: {x}": ("labels ready: {x}", "レーベル完了: {x}"),
+    "não deu para achar o selo em todas as fotos: tire de mais perto, com o selo inteiro.": (
+        "couldn't find the label in every photo: shoot closer, with the whole label in frame.",
+        "すべての写真でレーベルが見つかりませんでした。レーベル全体が入るように近くで撮ってください。"),
+    "selo do lado {x}": ("side {x} label", "{x} 面のレーベル"),
+    "fotos dos selos": ("label photos", "レーベルの写真"),
+    "o celular pede, nesta ordem: {x}; depois, se quiser, a capa.": (
+        "the phone asks, in this order: {x}; then, if you like, the cover.", "スマホが次の順に求めます: {x}。その後、必要ならジャケット。"),
+    # busca por foto: o modelo
+    "busca por foto": ("photo search", "写真で検索"),
+    "o modelo do Ollama que lê as fotos de capas e selos. os maiores leem melhor, mas demoram mais e ocupam mais memória. enter escolhe.": (
+        "the Ollama model that reads photos of covers and labels. bigger ones read better, but take longer and use more memory. enter picks.",
+        "ジャケットやレーベルの写真を読む Ollama のモデル。大きいほど正確ですが、時間とメモリを多く使います。Enter で選択。"),
+    "rápido (4B, cabe na placa de vídeo)": ("fast (4B, fits on the graphics card)", "速い (4B、GPU に収まる)"),
+    "melhor (8B)": ("better (8B)", "より正確 (8B)"),
+    "o mais forte (30B, na memória RAM; leva minutos)": ("strongest (30B, in RAM; takes minutes)", "最も正確 (30B、RAM 上で数分かかる)"),
+    "o escolhido não está instalado (ollama pull {m}); por enquanto a busca usa o {u}.": (
+        "the chosen one isn't installed (ollama pull {m}); for now the search uses {u}.",
+        "選んだモデルが未インストールです (ollama pull {m})。今は {u} を使います。"),
 }
 
 
@@ -693,6 +745,16 @@ MENSAGENS = {
     "não há CD no drive falso (mock/drive cd ...).": ("no CD in the fake drive (mock/drive cd ...).", "テスト用ドライブに CD がありません (mock/drive cd ...)。"),
     "título {a} de {b}: análise": ("title {a} of {b}: analysis", "タイトル {a}/{b}: 解析"),
     "título {a} de {b}: codificação": ("title {a} of {b}: encoding", "タイトル {a}/{b}: エンコード"),
+    # rádio
+    "ninguém pode ouvir ainda: cadastre um amigo com  disco radio-amigos --novo NOME": (
+        "nobody can listen yet: add a friend with  disco radio-amigos --novo NAME",
+        "まだ誰も聴けません。disco radio-amigos --novo 名前 で友だちを追加してください"),
+    "{a} não está na lista.": ("{a} is not on the list.", "{a} はリストにいません。"),
+    "a entrada parou: {a}": ("the input stopped: {a}", "入力が止まりました: {a}"),
+    "a Tailscale não respondeu: ela está ligada?": ("Tailscale didn't answer: is it running?", "Tailscale が応答しません。起動していますか?"),
+    "a Funnel da Tailscale não abriu: {a}\n(talvez falte: sudo tailscale set --operator=$USER)": (
+        "the Tailscale Funnel didn't open: {a}\n(maybe missing: sudo tailscale set --operator=$USER)",
+        "Tailscale Funnel を開けませんでした: {a}\n(sudo tailscale set --operator=$USER が必要かもしれません)"),
 }
 
 
@@ -796,6 +858,9 @@ _PAGINA = [
      'alert("エラー: "+(e.message||"写真が届きませんでした"))'),
     ("<h1>pronto.</h1>", "<h1>done.</h1>", "<h1>完了。</h1>"),
     ("a busca continua no computador.", "the search continues on the computer.", "検索はパソコンで続行します。"),
+    ("agora: <b>", "now: <b>", "次は: <b>"),
+    ("mais fotos? a capa ou a contracapa ajudam (opcional)", "more photos? the front or back cover help (optional)",
+     "写真を追加しますか? ジャケットの表や裏があると助かります (任意)"),
 ]
 
 
@@ -833,7 +898,7 @@ MANUAL = {"en": _ARTE + r"""                                 plays · records ·
   [03] CATALOG
   [04] PLAYER
   [05] PLAY
-  [06] RIP AND CONVERT
+  [06] RIP, CONVERT AND STREAM
   [07] SETTINGS
   [08] KEYS
   [09] EXTERNAL PROGRAMS
@@ -844,10 +909,10 @@ MANUAL = {"en": _ARTE + r"""                                 plays · records ·
   [01] INTRODUCTION
 ==============================================================================
 
-  ROKUON reads, rips and catalogs CDs and DVDs. It plays CDs and the albums
-  you've already ripped, rips CDs to FLAC, copies discs to ISO and converts
-  DVDs to MKV. The collection lives in your music folder; the ISOs, in your
-  videos folder.
+  ROKUON reads, rips and catalogs CDs, vinyl and DVDs. It plays CDs and the
+  albums you've already ripped, rips CDs and vinyl to FLAC, copies discs to
+  ISO, converts DVDs to MKV and streams what's playing to your friends. The
+  collection lives in your music folder; the ISOs, in your videos folder.
 
   Two ways to open it:
     rokuon   its own window, with covers as images and the CRT screen
@@ -863,6 +928,8 @@ MANUAL = {"en": _ARTE + r"""                                 plays · records ·
                drive 入 ON     drive on, no disc
                drive 切 OFF    drive not detected
                drive │ title   with a disc (the title scrolls if too long)
+             below it, the radio box: ((·)) radio OFF, or on air with
+             who's listening. A click opens the radio.
   CENTER     the page chosen in the menu.
   BOTTOM     the track playing and, during a task, the progress.
   FOOTER     the keys that work where the cursor is.
@@ -982,13 +1049,37 @@ MANUAL = {"en": _ARTE + r"""                                 plays · records ·
   Data disc (⊟): [ ↓ rip ] makes the ISO, which goes to the Video library.
 
 ==============================================================================
-  [06] RIP AND CONVERT
+  [06] RIP, CONVERT AND STREAM
 ==============================================================================
 
   --- CD → FLAC ---
   Choose the edition (MusicBrainz may have several), check artist and album,
   select the tracks and ↓ rip. Each track is checked against the CD's table
   of contents. If it stops midway, run it again: what exists is skipped.
+
+  --- Search by name or photo ---
+  At the top of CD → FLAC and Vinyl → FLAC, before ripping. Type the album
+  (and, if you like, the artist and the barcode or catalog number), or send
+  photos: from the phone (point the camera at the QR) or from the computer
+  (pick them or drag them onto the window). From a photo, a local vision
+  model (Ollama) reads the text; MusicBrainz, Discogs and Wikipedia bring the
+  edition, the cover and the credits.
+
+  --- Vinyl → FLAC ---
+  With a USB audio interface connected to the turntable.
+  1. Say how many sides (2 on an LP, 4 on a double album) and search for
+     the record. The phone asks for each side's label, in order (A, B,
+     C...), then the cover if you like. Each side's label spins in the
+     player.
+  2. Set the gain with the meter: the yellow zone sits near 0 dB, and
+     "test the level" tells you whether it clipped.
+  3. ● record side X. The time counts from when the needle touches the
+     record; the gaps between songs don't stop anything: ■ stop, or on its
+     own at an LP's maximum length (30 min).
+  4. ✓ finish builds Lado A.flac, Lado B.flac... without the silence at the
+     ends, with the songs as markers inside each side.
+  In the catalog, on a vinyl: "trim silence" redoes the cut, and "label
+  photos" adds the labels to a record you've already ripped.
 
   --- Disc → ISO ---
   Exact copy of the disc, with menus and extras. "Ignore errors" skips
@@ -998,6 +1089,15 @@ MANUAL = {"en": _ARTE + r"""                                 plays · records ·
   Lossless (MakeMKV): keeps video, audio tracks, subtitles and chapters of
   the selected titles; read the titles first. Smaller (HandBrake): recompresses
   only the main movie to H.265.
+
+  --- Radio ---
+  The ((·)) radio box opens the radio. Source: the vinyl (you can record
+  with the radio on air, and go on air in the middle of a side) or what
+  plays on the computer (CD, catalog). Each friend has their own link: type
+  the name and "+ new link" shows the link and the QR, only this once;
+  "remove" cuts the friend off right away. The link opens from anywhere,
+  through Tailscale Funnel. The page shows the cover, what's playing and a
+  chat: messages arrive here as notices, and you reply in the radio window.
 
   --- The task panel ---
       Ripping 11 tracks  03 Tiruliruli                              3/11
@@ -1095,7 +1195,7 @@ MANUAL = {"en": _ARTE + r"""                                 plays · records ·
   [03] カタログ
   [04] プレーヤー
   [05] 再生
-  [06] 取り込みと変換
+  [06] 取り込み・変換・配信
   [07] 設定
   [08] キー操作
   [09] 外部プログラム
@@ -1106,10 +1206,10 @@ MANUAL = {"en": _ARTE + r"""                                 plays · records ·
   [01] はじめに
 ==============================================================================
 
-  ROKUON は CD と DVD の読み取り、取り込み、カタログ化を行います。CD と取り
-  込み済みのアルバムを再生し、CD を FLAC に取り込み、ディスクを ISO にコピー
-  し、DVD を MKV に変換します。コレクションは音楽フォルダに、ISO はビデオ
-  フォルダに保存されます。
+  ROKUON は CD・レコード・DVD の読み取り、取り込み、カタログ化を行います。
+  CD と取り込み済みのアルバムを再生し、CD とレコードを FLAC に取り込み、ディ
+  スクを ISO にコピーし、DVD を MKV に変換し、再生中の音を友だちに配信しま
+  す。コレクションは音楽フォルダに、ISO はビデオフォルダに保存されます。
 
   起動方法は2つあります:
     rokuon   専用ウィンドウ。ジャケットは画像で、CRT 画面付き
@@ -1125,6 +1225,8 @@ MANUAL = {"en": _ARTE + r"""                                 plays · records ·
                ドライブ 入 ON     ドライブあり、ディスクなし
                ドライブ 切 OFF    ドライブが検出されません
                ドライブ │ 題名   ディスクあり(長い題名は流れます)
+             その下はラジオ: ((·)) ラジオ OFF、または放送中で聴いている
+             人。クリックでラジオを開きます。
   中央       メニューで選んだページ。
   下         再生中のトラックと、タスク実行中の進行状況。
   最下段     カーソルの位置で使えるキー。
@@ -1242,7 +1344,7 @@ MANUAL = {"en": _ARTE + r"""                                 plays · records ·
   します。
 
 ==============================================================================
-  [06] 取り込みと変換
+  [06] 取り込み・変換・配信
 ==============================================================================
 
   --- CD → FLAC ---
@@ -1250,6 +1352,27 @@ MANUAL = {"en": _ARTE + r"""                                 plays · records ·
   アルバムを確認し、トラックを選んで ↓ 取り込み を押します。各トラックは CD の
   目次と照合されます。途中で止まった場合はもう一度実行すると、既存のものはスキッ
   プされます。
+
+  --- 名前・写真で検索 ---
+  CD → FLAC とレコード → FLAC の一番上、取り込みの前に。アルバム名(必要ならア
+  ーティストとバーコードかカタログ番号)を入力するか、写真を送ります: スマホか
+  ら(QR にカメラを向ける)、またはパソコンから(選ぶかウィンドウにドラッグ)。
+  写真はローカルの画像モデル(Ollama)が読み、MusicBrainz・Discogs・Wikipedia
+  がエディション、ジャケット、クレジットを探します。
+
+  --- レコード → FLAC ---
+  ターンテーブルにつないだ USB オーディオインターフェースで。
+  1. 面の数(LP は 2、2枚組は 4)を選んで検索します。スマホが各面のレーベ
+     ルを順に(A、B、C...)求め、その後、必要ならジャケット。各面のレーベル
+     がプレーヤーで回ります。
+  2. メーターでゲインを合わせます: 黄色の帯は 0 dB 付近、
+     「レベルを再テスト」でクリップしたか分かります。
+  3. ● X 面を録音。針が盤に触れた時から時間を数え、曲間の無音では止まりませ
+     ん: ■ 停止、または LP の最大時間(30 分)で自動停止。
+  4. ✓ 完了 で Lado A.flac、Lado B.flac... を作ります。両端の無音を
+     除き、曲は各面の中のマーカーになります。
+  カタログのレコードでは「無音をカット」で切り直し、「レーベルの写真」で取り込
+  み済みの盤にレーベルを付けられます。
 
   --- ディスク → ISO ---
   メニューや特典を含むディスクの完全なコピーです。「エラーを無視」は傷のある部分
@@ -1259,6 +1382,14 @@ MANUAL = {"en": _ARTE + r"""                                 plays · records ·
   ロスレス(MakeMKV): 選んだタイトルの映像・音声・字幕・チャプターをそのまま
   残します。先にタイトルを読み込んでください。小さく(HandBrake): 本編だけを
   H.265 に再圧縮します。
+
+  --- ラジオ ---
+  ((·)) ラジオ の箱でラジオを開きます。音源: レコード(放送しながら録音でき、
+  面の途中からでも放送できます)またはパソコンで再生中の音(CD、カタログ)。
+  友だちごとに専用のリンク: 名前を入れて「+ 新しいリンク」でリンクと QR を
+  一度だけ表示、「外す」ですぐに切れます。リンクは Tailscale Funnel でどこか
+  らでも開けます。ページにはジャケット、再生中の曲、チャットがあり、メッセージ
+  はここに通知され、ラジオの画面で返信できます。
 
   --- タスクパネル ---
       11曲を取り込み中  03 Tiruliruli                              3/11
@@ -1285,6 +1416,10 @@ MANUAL = {"en": _ARTE + r"""                                 plays · records ·
 
   --- 言語 ---
   português、English、日本語。Enter で変更すると、インターフェースが再起動します。
+
+  --- 写真で検索 ---
+  写真を読む Ollama のモデル: 速い(4B)、より正確(8B、標準)、最も正確(30B、
+  RAM 上で動き数分かかる)。
 
 ==============================================================================
   [08] キー操作
@@ -1353,6 +1488,10 @@ MANUAL["en"] = MANUAL["en"].replace("""  same with ctrl+= and ctrl+- (ctrl+0 ret
 
   --- Language ---
   português, English, 日本語. Enter changes it, and the interface restarts.
+
+  --- Photo search ---
+  The Ollama model that reads the photos: fast (4B), better (8B, the
+  default) or strongest (30B, runs in RAM and takes minutes).
 """)
 
 define()

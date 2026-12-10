@@ -29,7 +29,7 @@ verdade.
   andamento. A música aparece nos controles de mídia do sistema (no GNOME, nas notificações).
 - **Vinil** toca como vinil: um arquivo por lado, com as músicas do lado numa lista à
   esquerda (a atual marcada pelo tempo; um clique pula para ela) e o disco grande girando
-  com a capa no selo. No fim do lado, o disco aparece virando e espera o play, como na
+  com a foto do selo daquele lado (ou a capa, se não houver foto). No fim do lado, o disco aparece virando e espera o play, como na
   vitrola.
 - DVDs, ISOs e MKVs abrem no VLC.
 
@@ -37,9 +37,10 @@ verdade.
 
 ### Gravar
 - **CD → FLAC**: áudio sem perda, com tags e capa do MusicBrainz.
-- **Busca por nome ou foto**: CD fora do MusicBrainz? Digite o álbum (e, se quiser, o
-  artista e o código de barras ou o nº de catálogo), ou escolha ou arraste para a janela
-  até 3 fotos da capa, contracapa, encarte ou do disco. Pelo nome, a resposta vem em
+- **Busca por nome ou foto**, no topo de CD → FLAC e de Vinil → FLAC, antes de gravar:
+  digite o álbum (e, se quiser, o artista e o código de barras ou o nº de catálogo), ou
+  mande fotos da capa, contracapa, encarte ou do disco, pelo celular (QR) ou do computador
+  (escolha ou arraste para a janela). Pelo nome, a resposta vem em
   segundos; pela foto, um modelo de visão local (Ollama) lê o texto e os compositores. As edições do MusicBrainz com as mesmas durações do CD entram
   na frente, depois os álbuns da Wikipédia (pt e en) com a lista de faixas; sem nenhum, a
   ficha fica com o que a foto mostra. `↗ MusicBrainz` abre o site para associar o disco à
@@ -55,7 +56,11 @@ verdade.
   - **A gravação** começa quando a agulha toca o disco. As pausas entre as músicas não
     param nada: ela para no "parar" ou sozinha, 5 s depois do tempo máximo de um lado de
     LP (30 min).
-  - **Os dados** vêm da busca pelo nome ou pela foto da capa, da contracapa ou do selo,
+  - **Antes de tudo**, diga quantos lados (2 num LP, 4 num álbum duplo) e busque o disco:
+    o celular pede a foto do selo de cada lado, na ordem (A, B, C…), e depois a capa, se
+    quiser. Cada selo é recortado da foto e gira no player, no seu lado. Num vinil já no
+    catálogo, `fotos dos selos` faz o mesmo.
+  - **Os dados** vêm da busca pelo nome ou pelas fotos dos selos e da capa,
     no MusicBrainz, no Discogs e na Wikipédia. Um completa o outro: o ano, as músicas de cada lado, a capa e a
     ficha técnica (créditos do disco, de cada lado e de cada música).
   - **Ao concluir**, os lados viram `Lado A.flac`, `Lado B.flac`… (C, D… num álbum duplo),
@@ -97,6 +102,20 @@ verdade.
 |---|---|
 | ![Ficha técnica](docs/ficha.png) | ![O + de cada faixa abre as playlists](docs/playlist.png) |
 
+### Transmitir
+- **Rádio para os amigos**: a caixinha `((·)) rádio`, embaixo da do drive, põe no ar o vinil
+  ou o que toca no computador (CD, catálogo), em MP3 192 kbps, pela
+  [Tailscale Funnel](https://tailscale.com/kb/1223/funnel): o link abre de qualquer lugar,
+  sem os amigos instalarem nada.
+- **Gravar no ar**: com a rádio do vinil ligada, dá para gravar os lados normalmente (e
+  entrar no ar no meio de um); a rádio recebe uma cópia do som que nunca segura a gravação.
+- **Um link por amigo**: escreva o nome, e o link e o QR aparecem só dessa vez (fica
+  guardado só o hash, em `~/.config/rokuon/radio-amigos.json`). Tirar o amigo corta o som
+  e o chat na hora.
+- **A página** mostra a capa (ou o selo do lado que está gravando), o que toca, quem está
+  ouvindo e um **chat**: cada mensagem leva o nome do link de quem mandou; as mensagens
+  chegam no ROKUON como aviso, e você responde na janela da rádio.
+
 ## Do seu jeito
 
 - **Idioma**: português, English ou 日本語 (em Configurações). O que vai gravado nos
@@ -107,6 +126,8 @@ verdade.
   escolhido (de 80% a 200%; na janela, também com Ctrl+= e Ctrl+-).
 - **Layout**: as divisórias (e a borda do menu) se arrastam; F2, F3 e F4 recolhem
   menu, lista e capa; tudo cresce com a janela.
+- **Busca por foto**: o modelo que lê as fotos (rápido 4B, melhor 8B, o padrão, ou o mais
+  forte, 30B, que roda na memória e leva minutos).
 - **Teclado ou mouse**: as setas andam pela tela inteira e tudo é clicável.
 - **Manual** no estilo dos detonados antigos, em Ajuda.
 
@@ -124,11 +145,13 @@ Funciona, mas é novo ou ainda está em teste:
 
 - **Vinil** (gravar e tocar): testado com poucos discos e uma interface de áudio só.
 - **Busca por foto**: o modelo de visão local às vezes lê errado (um título sem o logo,
-  nomes da contracapa tomados por faixas). Confira a ficha antes de concluir. Mandar as
-  fotos pelo celular (QR) ainda não foi testado com um celular de verdade.
+  nomes da contracapa tomados por faixas). Confira a ficha antes de concluir. O recorte
+  do selo não acha selos pretos (aí o player usa a capa).
 - **Discogs e Wikipédia no vinil**: num vinil que também está no MusicBrainz, a ficha
   técnica mostra os créditos de cada lado junto com os da primeira faixa.
-- **Manual** (Ajuda): ainda não fala do vinil, da busca, do volume nem dos visuais novos.
+- **Rádio**: o link público foi testado só de dentro da Tailscale, e gravar com a rádio no
+  ar, só com arquivos no lugar da interface de áudio.
+- **Manual** (Ajuda): ainda não fala do volume nem dos visuais novos.
 - **Visuais, volume e mini player**: testados com sons de teste, ainda pouco com música de
   verdade. A tradução para o japonês precisa de revisão.
 - **macOS**: beta (veja abaixo).
@@ -138,7 +161,7 @@ Funciona, mas é novo ou ainda está em teste:
 Baixe o `.deb` da [última versão](https://github.com/fdemacedof/rokuon/releases/latest) e:
 
 ```sh
-sudo apt install ./rokuon_1.2_all.deb
+sudo apt install ./rokuon_1.3_all.deb
 ```
 
 Ou gere a partir do código:
@@ -163,11 +186,15 @@ A busca por foto precisa do [Ollama](https://ollama.com) rodando no computador, 
 modelo de visão (sem ele, a busca fica só pelo nome):
 
 ```sh
-ollama pull qwen3-vl:4b-instruct
+ollama pull qwen3-vl:8b-instruct     # o padrão; o 4b-instruct é mais leve, o 30b-a3b-instruct lê melhor
 ```
 
-Outro endereço ou modelo: variáveis `ROKUON_OLLAMA` (padrão `http://127.0.0.1:11434`)
-e `ROKUON_MODELO`.
+O modelo se troca em Configurações → busca por foto. Outro endereço: variável
+`ROKUON_OLLAMA` (padrão `http://127.0.0.1:11434`); `ROKUON_MODELO` passa por cima da
+escolha.
+
+A rádio precisa da [Tailscale](https://tailscale.com) com a Funnel ligada na sua rede (na
+primeira vez, `sudo tailscale set --operator=$USER`). Ela usa a porta 10000 da Funnel.
 
 A busca no Discogs precisa de uma chave da API ([discogs.com/settings/developers](https://www.discogs.com/settings/developers)):
 a chave e o segredo de um app, ou um token pessoal, em `~/.config/rokuon/.env`:

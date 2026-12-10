@@ -30,7 +30,7 @@ images.
   notifications).
 - **Vinyl** plays like vinyl: one file per side, with the side's songs in a list on the
   left (the current one marked by time; click one to jump to it) and a large record
-  spinning with the cover on its label. At the end of a side, the record flips over and
+  spinning with the photo of that side's label (or the cover, if there's no photo). At the end of a side, the record flips over and
   waits for you to press play, as on a turntable.
 - DVDs, ISOs and MKVs open in VLC.
 
@@ -38,9 +38,10 @@ images.
 
 ### Rip
 - **CD → FLAC**: lossless audio, with tags and cover from MusicBrainz.
-- **Search by name or photo**: a CD that isn't on MusicBrainz? Type the album (and, if you
-  like, the artist and the barcode or catalog number), or pick, or drag onto the window, up
-  to 3 photos of the front cover, back cover, booklet or the disc itself. By name, the
+- **Search by name or photo**, at the top of CD → FLAC and Vinyl → FLAC, before ripping:
+  type the album (and, if you like, the artist and the barcode or catalog number), or send
+  photos of the front cover, back cover, booklet or the disc itself, from the phone (QR
+  code) or from the computer (pick them or drag them onto the window). By name, the
   answer comes in seconds; by photo, a local vision model (Ollama) reads the text and the
   songwriters. MusicBrainz releases whose track
   lengths match the CD come first, then Wikipedia albums (Portuguese and English) with a
@@ -58,8 +59,12 @@ images.
   - **Recording** starts when the needle touches the record. The gaps between songs
     don't stop anything: it stops when you press stop, or by itself 5 s after the longest
     an LP side can be (30 min).
-  - **The data** comes from a search by name or by photo of the front cover, back cover
-    or label, on MusicBrainz, Discogs and Wikipedia. Each one fills in what the others lack: the year,
+  - **First of all**, say how many sides (2 on an LP, 4 on a double album) and search for
+    the record: the phone asks for a photo of each side's label, in order (A, B, C…), then
+    the cover if you like. Each label is cropped from its photo and spins in the player, on
+    its own side. For a record already in the catalog, `label photos` does the same.
+  - **The data** comes from a search by name or by the photos of the labels and the cover,
+    on MusicBrainz, Discogs and Wikipedia. Each one fills in what the others lack: the year,
     the songs on each side, the cover and the credits (for the whole record, for each
     side and for each song).
   - **When you finish**, the sides become `Lado A.flac`, `Lado B.flac`… (C, D… on a
@@ -102,6 +107,21 @@ images.
 |---|---|
 | ![Credits](docs/ficha.png) | ![The + on each track opens the playlists](docs/playlist.png) |
 
+### Stream
+- **Radio for your friends**: the `((·)) radio` box, under the drive box, puts the vinyl or
+  whatever plays on the computer (CD, catalog) on air, as 192 kbps MP3, through
+  [Tailscale Funnel](https://tailscale.com/kb/1223/funnel): the link opens from anywhere,
+  and your friends don't install anything.
+- **Record on air**: with the vinyl radio on, you can record the sides as usual (and go on
+  air in the middle of one); the radio gets a copy of the sound that never holds up the
+  recording.
+- **One link per friend**: type the name, and the link and QR code show up only this once
+  (only the hash is kept, in `~/.config/rokuon/radio-amigos.json`). Removing a friend cuts
+  off the sound and the chat right away.
+- **The page** shows the cover (or the label of the side being recorded), what's playing,
+  who's listening and a **chat**: each message carries the name of the sender's link;
+  messages reach ROKUON as notices, and you reply in the radio window.
+
 ## Your way
 
 - **Language**: Português, English or 日本語 (in Settings). What's written into the files
@@ -113,6 +133,8 @@ images.
   the size you choose (80% to 200%; in the window, also with Ctrl+= and Ctrl+-).
 - **Layout**: the dividers (and the menu's edge) can be dragged; F2, F3 and F4 collapse
   the menu, list and cover; everything grows with the window.
+- **Photo search**: the model that reads the photos (fast 4B, better 8B, the default, or
+  the strongest, 30B, which runs in RAM and takes minutes).
 - **Keyboard or mouse**: the arrow keys move across the whole screen and everything is
   clickable.
 - **Manual** in the style of old video game walkthroughs, under Ajuda (help).
@@ -133,11 +155,12 @@ These work, but are new or still being tested:
   interface.
 - **Search by photo**: the local vision model sometimes misreads (a title without the
   part in the logo, names from the back cover taken as tracks). Check the data before you
-  finish. Sending the photos from a phone (QR code) hasn't been tested with a real phone
-  yet.
+  finish. Label cropping can't find black labels (the player then uses the cover).
 - **Discogs and Wikipedia for vinyl**: on a record that is also on MusicBrainz, the
   credits screen shows each side's credits together with the first track's.
-- **Manual** (help): doesn't cover vinyl, search, volume or the new visuals yet.
+- **Radio**: the public link has only been tested from inside the tailnet, and recording on
+  air only with files standing in for the audio interface.
+- **Manual** (help): doesn't cover volume or the new visuals yet.
 - **Visuals, volume and mini player**: tested with test tones, little with real music yet.
   The Japanese translation needs review.
 - **macOS**: beta (see below).
@@ -147,7 +170,7 @@ These work, but are new or still being tested:
 Download the `.deb` from the [latest release](https://github.com/fdemacedof/rokuon/releases/latest) and:
 
 ```sh
-sudo apt install ./rokuon_1.2_all.deb
+sudo apt install ./rokuon_1.3_all.deb
 ```
 
 Or build it from source:
@@ -171,11 +194,14 @@ Search by photo needs [Ollama](https://ollama.com) running on the computer, with
 model (without it, you can still search by name):
 
 ```sh
-ollama pull qwen3-vl:4b-instruct
+ollama pull qwen3-vl:8b-instruct     # the default; 4b-instruct is lighter, 30b-a3b-instruct reads better
 ```
 
-For another address or model: the `ROKUON_OLLAMA` (default `http://127.0.0.1:11434`) and
-`ROKUON_MODELO` variables.
+Switch models in Settings → photo search. For another address: the `ROKUON_OLLAMA` variable
+(default `http://127.0.0.1:11434`); `ROKUON_MODELO` overrides the choice.
+
+The radio needs [Tailscale](https://tailscale.com) with Funnel enabled on your tailnet (the
+first time, `sudo tailscale set --operator=$USER`). It uses Funnel's port 10000.
 
 The Discogs search needs an API key ([discogs.com/settings/developers](https://www.discogs.com/settings/developers)):
 an app's key and secret, or a personal token, in `~/.config/rokuon/.env`:

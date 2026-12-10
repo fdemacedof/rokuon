@@ -5,7 +5,8 @@ comandos que precisam de drive, interface de áudio, Ollama ou MusicBrainz são 
 os dados da .sandbox (gerados pelo mock/gera.py); o resto vai para o disco de verdade.
 
 Simulados: faixas, rip-cd, iso, mkv, titulos, tocar-dvd, foto, leitor, recebe-fotos, entradas,
-grava-vinil, ficha, deps e o motor (só troca cdda://N pelo arquivo do CD falso).
+grava-vinil, ficha, deps, o motor (só troca cdda://N pelo arquivo do CD falso) e a rádio, que fica
+na rede de casa (sem a Funnel) e toca o vinil falso no lugar da interface.
 ROKUON_MOCK_VELOCIDADE (padrão 4) acelera a gravação do vinil e as tarefas.
 """
 import ctypes
@@ -31,7 +32,7 @@ VELOCIDADE = float(os.environ.get("ROKUON_MOCK_VELOCIDADE") or 4)
 args = sys.argv[1:]
 cmd = args[0] if args else ""
 SIMULADOS = {"faixas", "rip-cd", "iso", "mkv", "titulos", "tocar-dvd", "foto", "leitor", "recebe-fotos", "entradas",
-             "grava-vinil", "ficha", "deps", "motor"}
+             "grava-vinil", "ficha", "deps", "motor", "radio", "radio-amigos"}
 if cmd not in SIMULADOS:
     os.execv(str(REAL), [str(REAL), *args])  # o resto é o disco de verdade, sobre a .sandbox
 
@@ -244,7 +245,7 @@ def foto():
 
 
 def leitor():
-    evento("leitor", modelo="mock-visao")
+    evento("leitor", modelo=disco.modelo_escolhido())  # o escolhido, como se estivesse instalado
 
 
 def recebe_fotos():
@@ -294,6 +295,12 @@ def grava_vinil():
         parar.set()
     threading.Thread(target=le_stdin, daemon=True).start()
     signal.signal(signal.SIGTERM, lambda *_: parar.set())
+    radio = None
+    if opcao("--radio"):  # a "interface USB" também toca para a rádio: o lado do vinil falso, de verdade
+        arq = MOCK / "vinil" / f"lado-{letra}.flac"
+        radio = subprocess.Popen([str(REAL), "grava-vinil", f"--entrada=arquivo:{arq if arq.exists() else MOCK / 'vinil' / 'lado-A.flac'}",
+                                  "--taxa=44100", f"--radio={opcao('--radio')}"], stdin=subprocess.PIPE,
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, text=True)
     rms, pico = lado["rms"], lado["pico"]
     k, agulha, clipes = 0, None, 0
     while not parar.is_set():
@@ -311,6 +318,12 @@ def grava_vinil():
                seg=round((k - agulha) * disco.PASSO_NIVEL, 1) if agulha is not None else 0,
                clipes=clipes, agulha=agulha is not None)
         time.sleep(disco.PASSO_NIVEL / VELOCIDADE)
+    if radio:
+        radio.terminate()
+        try:
+            radio.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            radio.kill()
     if saida:
         shutil.copyfile(lado["arq"], saida)
         Path(saida + ".niveis.json").write_text(json.dumps({"passo": disco.PASSO_NIVEL, "rms": rms, "pico": pico}))
@@ -377,10 +390,30 @@ def motor():
         sys.exit(p.wait())
 
 
+# ---------- rádio: sem a Funnel (nada sai da rede de casa) e com o vinil falso ----------
+
+def radio():
+    import argparse
+    entrada = opcao("--entrada", "tocando")
+    if entrada.startswith("mock-"):  # a "interface USB": o lado A do vinil falso, em volta
+        entrada = "arquivo:" + str(MOCK / "vinil" / "lado-A.flac")
+    a = argparse.Namespace(entrada=entrada, taxa=int(opcao("--taxa", 48000)), kbps=int(opcao("--kbps", 192)),
+                           porta=int(opcao("--porta", disco.PORTA_RADIO)), publico=False, titulo=opcao("--titulo"),
+                           artista=opcao("--artista"), capa=opcao("--capa"), cores=opcao("--cores"))
+    disco.cmd_radio(a)
+
+
+def radio_amigos():
+    import argparse
+    original = disco.url_radio
+    disco.url_radio = lambda publico=True, porta=None: original(False, porta or disco.PORTA_RADIO)
+    disco.cmd_radio_amigos(argparse.Namespace(novo=opcao("--novo"), tira=opcao("--tira")))
+
+
 try:
     {"faixas": faixas, "rip-cd": rip_cd, "iso": iso, "mkv": mkv, "titulos": titulos, "tocar-dvd": tocar_dvd, "foto": foto,
      "leitor": leitor, "recebe-fotos": recebe_fotos, "entradas": entradas, "grava-vinil": grava_vinil,
-     "ficha": ficha, "deps": deps, "motor": motor}[cmd]()
+     "ficha": ficha, "deps": deps, "motor": motor, "radio": radio, "radio-amigos": radio_amigos}[cmd]()
 except disco.Erro as e:
     if disco.JSON:
         evento("erro", texto=str(e))
