@@ -1,3 +1,10 @@
+rokuon (1.3.1) unstable; urgency=medium
+
+  * Rádio: botão "copiar link" para o link do amigo e caixa com rolagem.
+  * Vinil: escolhe-se o lado, não a música; as músicas do lado só informam.
+
+ -- felipe_ferreira <8518620+fdemacedof@users.noreply.github.com>  Thu, 10 Dec 2026 12:00:00 -0300
+
 rokuon (1.3) unstable; urgency=medium
 
   * Interface nova: player redesenhado, com botões no tema e visuais;

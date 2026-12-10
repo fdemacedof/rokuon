@@ -5611,14 +5611,8 @@ class Discos(App):
         if not self.fila or e.option_index >= len(self.np_opcoes):
             return
         oque, v = self.np_opcoes[e.option_index]
-        if oque == "marca":  # uma música do lado: o lado continua o mesmo arquivo, só muda o ponto
-            if self.virada:
-                self.toca_atual()
-                self.set_timer(0.4, lambda: self.motor_cmd(c="busca", seg=v))
-            else:
-                self.motor_cmd(c="busca", seg=v)
-            self.seg = v
-            self.atualiza_tocando()
+        if oque == "marca":  # as músicas do lado só informam: no vinil se escolhe o lado, não a faixa
+            return
         elif 0 < v < len(self.fila.ordem) - self.fila.pos:
             self.fila.pos += v
             self.toca_atual()

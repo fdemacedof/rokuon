@@ -28,12 +28,13 @@ verdade.
 - **Mini player**: `m` encolhe a janela para só o player, com a próxima faixa e a tarefa em
   andamento. A música aparece nos controles de mídia do sistema (no GNOME, nas notificações).
 - **Vinil** toca como vinil: um arquivo por lado, com as músicas do lado numa lista à
-  esquerda (a atual marcada pelo tempo; um clique pula para ela) e o disco grande girando
+  esquerda (a atual marcada pelo tempo; só informam, não dá para pular para uma música: no vinil se escolhe o lado) e o disco grande girando
   com a foto do selo daquele lado (ou a capa, se não houver foto). No fim do lado, o disco aparece virando e espera o play, como na
   vitrola.
 - DVDs, ISOs e MKVs abrem no VLC.
 
-![O player](docs/player.png)
+| ![O player de CD](docs/player.png) | ![O vinil girando, com as músicas do lado](docs/vinil.png) |
+|---|---|
 
 ### Gravar
 - **CD → FLAC**: áudio sem perda, com tags e capa do MusicBrainz.
@@ -77,6 +78,9 @@ verdade.
   `↓ gravar` oferece ISO, MKV ou os dois.
 - O que você gravou com o ROKUON ganha o selo azul `主` (dono) no catálogo.
 
+| ![A busca antes de gravar: pelo nome ou pelas fotos dos selos](docs/busca.png) | ![Gravando o lado A, com os dados do Discogs](docs/gravar-vinil.png) |
+|---|---|
+
 ### Catalogar
 - **Álbuns**: a sua pasta de músicas, um cartão por disco. A ficha técnica junta o
   MusicBrainz (achado pelo id ou pelo nome), outras edições do mesmo disco e as tags
@@ -115,6 +119,9 @@ verdade.
 - **A página** mostra a capa (ou o selo do lado que está gravando), o que toca, quem está
   ouvindo e um **chat**: cada mensagem leva o nome do link de quem mandou; as mensagens
   chegam no ROKUON como aviso, e você responde na janela da rádio.
+
+| ![A rádio no ar, gravando o vinil, com o chat](docs/radio.png) | <img src="docs/radio-amigo.png" alt="A página que o amigo abre no celular" width="260"> |
+|---|---|
 
 ## Do seu jeito
 

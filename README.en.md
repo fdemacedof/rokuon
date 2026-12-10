@@ -29,12 +29,13 @@ images.
   running task. What's playing shows in the system media controls (in GNOME, in the
   notifications).
 - **Vinyl** plays like vinyl: one file per side, with the side's songs in a list on the
-  left (the current one marked by time; click one to jump to it) and a large record
+  left (the current one marked by time; they are informational, you can't jump to one: on vinyl you pick the side) and a large record
   spinning with the photo of that side's label (or the cover, if there's no photo). At the end of a side, the record flips over and
   waits for you to press play, as on a turntable.
 - DVDs, ISOs and MKVs open in VLC.
 
-![The player](docs/player.png)
+| ![The CD player](docs/player.png) | ![The vinyl spinning, with the side's songs](docs/vinil.png) |
+|---|---|
 
 ### Rip
 - **CD → FLAC**: lossless audio, with tags and cover from MusicBrainz.
@@ -83,6 +84,9 @@ images.
   `↓ gravar` offers ISO, MKV or both.
 - Whatever you ripped with ROKUON gets the blue `主` (owner) badge in the catalog.
 
+| ![Search before ripping: by name or by photos of the labels](docs/busca.png) | ![Recording side A, with the data from Discogs](docs/gravar-vinil.png) |
+|---|---|
+
 ### Catalog
 - **Albums**: your music folder, one card per album. The credits combine MusicBrainz
   (found by id or by name), other releases of the same album and the files' tags.
@@ -121,6 +125,9 @@ images.
 - **The page** shows the cover (or the label of the side being recorded), what's playing,
   who's listening and a **chat**: each message carries the name of the sender's link;
   messages reach ROKUON as notices, and you reply in the radio window.
+
+| ![The radio on air, recording the vinyl, with the chat](docs/radio.png) | <img src="docs/radio-amigo.png" alt="The page a friend opens on their phone" width="260"> |
+|---|---|
 
 ## Your way
 
