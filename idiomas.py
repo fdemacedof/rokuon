@@ -601,6 +601,8 @@ TEXTOS = {
     "nome do amigo": ("friend's name", "友だちの名前"),
     "tirar": ("remove", "外す"),
     "+ link novo": ("+ new link", "+ 新しいリンク"),
+    "copiar link": ("copy link", "リンクをコピー"),
+    "link copiado.": ("link copied.", "リンクをコピーしました。"),
     "[b]no ar[/b] · ouvindo: {x}": ("[b]on air[/b] · listening: {x}", "[b]放送中[/b] · 聴いている人: {x}"),
     "[b]no ar[/b] · ninguém ouvindo ainda": ("[b]on air[/b] · nobody listening yet", "[b]放送中[/b] · まだ誰も聴いていません"),
     "[dim]ninguém ainda: escreva um nome e gere o link.[/]": ("[dim]nobody yet: type a name and make the link.[/]",

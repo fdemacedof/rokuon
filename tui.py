@@ -1205,7 +1205,7 @@ class Radio(ModalScreen):
 
     def compose(self) -> ComposeResult:
         app = self.app
-        with Vertical(id="caixa", classes="neutra celular"):
+        with VerticalScroll(id="caixa", classes="neutra celular"):
             yield Static(tr("[b]rádio para os amigos[/b]"))
             yield Static(tr("cada amigo tem o próprio link; só quem tem um link ouve. o link vale até você tirar o amigo."),
                          classes="nota")
@@ -1226,16 +1226,35 @@ class Radio(ModalScreen):
             yield Input(placeholder=tr("nome do amigo"), id="rd_nome", classes="compacto")
             with Horizontal(classes="botoes"):
                 yield Button(tr("tirar"), id="rd_tira")
+                yield Button(tr("copiar link"), id="rd_copia")
                 yield Button(tr("+ link novo"), variant="primary", id="rd_novo")
             yield Static(id="rd_qr")
             yield Static(id="rd_link", classes="nota")
 
     def on_mount(self):
+        self.link = None
+        self.query_one("#rd_copia", Button).display = False
         if not self.app.vin["entradas"] and not self.app.vin.get("lendo"):
             self.app.vin["lendo"] = True
             self.app.le_entradas()
         self.atualiza()
         self.le_amigos()
+
+    @on(Button.Pressed, "#rd_copia")
+    def copia_link(self):
+        if not self.link:
+            return
+        for cmd in (["wl-copy"], ["xclip", "-selection", "clipboard"], ["xsel", "-ib"], ["pbcopy"]):
+            if shutil.which(cmd[0]):
+                try:
+                    subprocess.run(cmd, input=self.link.encode(), timeout=3, check=True,
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    self.app.notify(tr("link copiado."))
+                    return
+                except (OSError, subprocess.SubprocessError):
+                    continue
+        self.app.copy_to_clipboard(self.link)
+        self.app.notify(tr("link copiado."))
 
     def atualiza(self):
         r = self.app.radio
@@ -1276,6 +1295,8 @@ class Radio(ModalScreen):
             return
         if ev.get("ev") == "amigo":
             self.query_one("#rd_nome", Input).value = ""
+            self.link = ev.get("url") or None
+            self.query_one("#rd_copia", Button).display = bool(self.link)
             if ev.get("url"):
                 qr = qr_estilizado(ev["url"], self.app.cfg["cores"])
                 self.query_one("#rd_qr", Static).update(qr or "")
@@ -2408,6 +2429,7 @@ class Discos(App):
     #caixa { width: 60; max-width: 90%; height: auto; padding: 1 2; background: $surface; border: thick $error; }
     #caixa.neutra { border: heavy $borda; }
     #caixa.celular { width: 62; }
+    Radio #caixa { max-height: 100%; }
     #qr_codigo { width: 100%; content-align: center middle; margin: 1 0; }
     #qr_estado { margin-top: 1; }
     #nome_novo { margin-top: 1; }
