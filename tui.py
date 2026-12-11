@@ -1198,10 +1198,13 @@ class CaixaRadio(Horizontal):
         self.app.push_screen(Radio())
 
 
+MODOS_MIC = [("so_rokuon", tr("só o ROKUON")), ("misto", tr("ROKUON baixo + microfone")), ("so_mic", tr("só o microfone"))]
+
+
 class Radio(ModalScreen):
     """Liga e desliga a rádio (o vinil ou o que toca no computador) e cuida dos amigos: cada um tem
     o próprio link, que aparece com o QR só ao cadastrar."""
-    BINDINGS = [Binding("escape", "dismiss(None)", tr("voltar"))]
+    BINDINGS = [Binding("escape", "dismiss(None)", tr("voltar")), Binding("m", "modo", tr("microfone"))]
 
     def compose(self) -> ComposeResult:
         app = self.app
@@ -1219,6 +1222,9 @@ class Radio(ModalScreen):
             with Horizontal(classes="botoes"):
                 yield Button(tr("voltar"), id="nao")
                 yield Button(tr("● entrar no ar"), variant="primary", id="rd_liga")
+            with Horizontal(classes="botoes", id="rd_micbox"):
+                yield Button(id="rd_modo")
+                yield Static(id="rd_micnivel")
             yield Static(id="rd_chat")
             yield Input(placeholder=tr("responder no chat…"), id="rd_msg", classes="compacto", max_length=300)
             yield Static(tr("[b]amigos[/b]"))
@@ -1274,8 +1280,24 @@ class Radio(ModalScreen):
         conversa = r.get("chat") or []
         log = self.query_one("#rd_chat", Static)
         log.display = self.query_one("#rd_msg", Input).display = no_ar
+        self.query_one("#rd_micbox").display = no_ar and disco.RadioSaida.pode()
+        modo = r.get("modo", "so_rokuon")
+        self.query_one("#rd_modo", Button).label = tr("som: {x}  (m)", x=dict(MODOS_MIC)[modo])
+        self.nivel_mic()
         log.update("\n".join(f"[dim]{m['hora']}[/] [b]{escape(m['quem'])}{' ♪' if m['dono'] else ''}:[/b] {escape(m['texto'])}"
                               for m in conversa[-8:]) or tr("[dim]chat: as mensagens dos amigos aparecem aqui.[/]"))
+
+    def nivel_mic(self):
+        r = self.app.radio
+        if r.get("modo", "so_rokuon") == "so_rokuon":
+            self.query_one("#rd_micnivel", Static).update(tr("[dim]microfone desligado[/]"))
+            return
+        n = round(r.get("nivel_mic", 0) * 12)
+        self.query_one("#rd_micnivel", Static).update(f"🎙 [b]{'█' * n}[/b][dim]{'░' * (12 - n)}[/]")
+
+    @on(Button.Pressed, "#rd_modo")
+    def action_modo(self):
+        self.app.radio_modo()
 
     @on(Input.Submitted, "#rd_msg")
     def responde(self):
@@ -3952,10 +3974,11 @@ class Discos(App):
                 self.notify(tr("nenhuma entrada de áudio encontrada."), severity="warning")
                 return
             args += [f"--entrada=captura:{disco.socket_radio()}"]
-        else:
-            args += ["--entrada=tocando"]
+        else:  # só o som do ROKUON (o motor manda uma cópia), não tudo o que toca no computador
+            args += [f"--entrada=captura:{disco.socket_radio()}"]
         self.radio = {"fonte": fonte, "proc": True}
         self.abre_radio(args)
+        self.motor_radio()
         self.confere_medidor()
         self.atualiza_caixa_radio()
 
@@ -3984,6 +4007,16 @@ class Discos(App):
             self.radio.setdefault("chat", []).append({**d, "hora": time.strftime("%H:%M")})
             if not d.get("dono") and not isinstance(self.screen, Radio):  # com a janela fechada: um aviso
                 self.notify(f"((·)) {escape(d.get('quem', ''))}: {escape(d.get('texto', ''))}", timeout=8)
+        elif ev == "modo":
+            self.radio["modo"] = d.get("modo", "so_rokuon")
+            self.radio["nivel_mic"] = 0
+        elif ev == "mic":  # o medidor: só ele muda, sem refazer a tela inteira
+            self.radio["nivel_mic"] = d.get("n", 0)
+            if isinstance(self.screen, Radio):
+                self.screen.nivel_mic()
+            return
+        elif ev == "mic_erro":
+            self.notify(tr("rádio: {x}", x=minuscula(msg(d.get("texto", "")))), severity="error")
         elif ev == "erro":
             self.radio["erro"] = msg(d.get("texto", ""))
             self.notify(tr("rádio: {x}", x=minuscula(self.radio["erro"])), severity="error")
@@ -3994,6 +4027,7 @@ class Discos(App):
             return
         erro = self.radio.get("erro")
         self.radio = {"erro": erro} if erro else {}
+        self.motor_radio()
         self.atualiza_caixa_radio()
         self.confere_medidor()  # a entrada do vinil está livre de novo
 
@@ -4001,6 +4035,24 @@ class Discos(App):
         proc = self.radio.get("proc")
         if proc and proc is not True:
             self.para_captura(proc)  # manda "para": a Funnel fecha e a página avisa "fora do ar"
+
+    def motor_radio(self):
+        """O motor só manda o som para a rádio enquanto ela está no ar com a fonte do computador."""
+        if self.motor and self.motor.poll() is None:
+            self.motor_cmd(c="radio", liga=bool(self.radio.get("proc")) and self.radio.get("fonte") == "tocando")
+
+    def radio_modo(self):
+        """Troca o som da rádio: só o ROKUON, o ROKUON baixo com o microfone, só o microfone."""
+        proc = self.radio.get("proc")
+        if not proc or proc is True or proc.poll() is not None:
+            return
+        ordem = [k for k, _ in MODOS_MIC]
+        novo = ordem[(ordem.index(self.radio.get("modo", "so_rokuon")) + 1) % len(ordem)]
+        try:
+            proc.stdin.write(json.dumps({"mic": novo}) + "\n")
+            proc.stdin.flush()
+        except (OSError, ValueError):
+            pass
 
     def radio_chat(self, texto):
         """Você respondendo no chat da rádio, com o seu nome."""
@@ -5053,6 +5105,8 @@ class Discos(App):
                                           text=True, errors="replace")
             threading.Thread(target=self.le_motor, args=(self.motor,), daemon=True).start()
         try:
+            if novo and self.radio.get("proc") and self.radio.get("fonte") == "tocando" and c.get("c") != "radio":
+                self.motor.stdin.write(json.dumps({"c": "radio", "liga": True}) + "\n")  # a rádio já está no ar
             if novo and self.volume != 100 and c.get("c") != "volume":  # um motor novo começa no máximo
                 self.motor.stdin.write(json.dumps({"c": "volume", "v": self.volume / 100}) + "\n")
             self.motor.stdin.write(json.dumps(c) + "\n")

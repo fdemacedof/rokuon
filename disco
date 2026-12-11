@@ -3131,16 +3131,19 @@ def cmd_radio(a):
     teste = a.entrada.startswith("arquivo:")
     if teste:  # um arquivo no lugar da interface, tocado no tempo real
         origem = f"filesrc location={json.dumps(a.entrada[8:], ensure_ascii=False)} ! decodebin"
-    elif a.entrada == "tocando":  # o que sai no som do computador: o CD, o catálogo
+    elif a.entrada == "tocando":  # tudo o que sai no som do computador (a interface usa captura: só o ROKUON)
         origem = "pulsesrc device=@DEFAULT_MONITOR@"
     elif a.entrada.startswith("captura:"):  # o toca-discos, pela gravação (grava-vinil --radio)
         origem = ("appsrc name=fonte is-live=true format=time do-timestamp=true "
                   "caps=audio/x-raw,format=S16LE,rate=44100,channels=2,layout=interleaved")
     else:
         origem = f"{plat.fonte_entrada(a.entrada)} ! audio/x-raw,rate={a.taxa},channels=2"
-    p = Gst.parse_launch(f"{origem} ! audioconvert ! audioresample ! audio/x-raw,rate=44100,channels=2 ! "
+    # a fonte passa por um mixer, para o microfone entrar (e o som baixar) quando você falar
+    p = Gst.parse_launch(f"audiomixer name=mix ! audioconvert ! audioresample ! audio/x-raw,rate=44100,channels=2 ! "
                          f"lamemp3enc target=bitrate bitrate={a.kbps} cbr=true ! "
-                         f"appsink name=s emit-signals=true sync={'true' if teste else 'false'} max-buffers=50 drop=true")
+                         f"appsink name=s emit-signals=true sync={'true' if teste else 'false'} max-buffers=50 drop=true "
+                         f"{origem} ! audioconvert ! audioresample ! audio/x-raw,rate=44100,channels=2 ! "
+                         f"volume name=vsom ! mix.")
     amigos = amigos_radio()
     if not amigos:
         raise Erro("ninguém pode ouvir ainda: cadastre um amigo com  disco radio-amigos --novo NOME")
@@ -3316,8 +3319,60 @@ def cmd_radio(a):
         laco = GLib.MainLoop()
         erro = {}
 
+        mic = {"bin": None, "pad": None, "modo": "so_rokuon"}
+        mix, vsom = p.get_by_name("mix"), p.get_by_name("vsom")
+        MODOS_MIC = {"so_rokuon": 1.0, "misto": 0.3, "so_mic": 0.0}  # o volume do ROKUON em cada modo
+
+        def tira_mic():
+            if mic["bin"] is not None:
+                mic["bin"].set_state(Gst.State.NULL)
+                mic["bin"].get_static_pad("src").unlink(mic["pad"])
+                mix.release_request_pad(mic["pad"])
+                p.remove(mic["bin"])
+                mic["bin"] = mic["pad"] = None
+
+        def muda_mic(modo):
+            """Os modos do som: só o ROKUON, o ROKUON baixo com o microfone, só o microfone. O microfone só
+            abre (o programa só liga o dispositivo) fora do primeiro modo."""
+            if modo not in MODOS_MIC:
+                return False
+            if modo != "so_rokuon" and mic["bin"] is None:
+                if not sys.platform.startswith("linux"):
+                    evento("mic_erro", texto="o microfone na rádio só funciona no Linux.") if JSON else None
+                    return False
+                try:
+                    b = Gst.parse_bin_from_description(
+                        "pulsesrc ! audioconvert ! audioresample ! audio/x-raw,rate=44100,channels=2 ! "
+                        "level name=nivmic interval=100000000 post-messages=true", True)
+                    p.add(b)
+                    pad = mix.request_pad_simple("sink_%u") if hasattr(mix, "request_pad_simple") \
+                        else mix.get_request_pad("sink_%u")
+                    b.get_static_pad("src").link(pad)
+                    b.sync_state_with_parent()
+                    mic["bin"], mic["pad"] = b, pad
+                except (GLib.Error, TypeError, AttributeError) as e:
+                    evento("mic_erro", texto=f"microfone indisponível: {e}") if JSON else None
+                    return False
+            if modo == "so_rokuon":
+                tira_mic()
+            vsom.set_property("volume", MODOS_MIC[modo])
+            mic["modo"] = modo
+            evento("modo", modo=modo) if JSON else None
+            return False
+
         def mensagem(_, m):
-            if m.type == Gst.MessageType.ERROR:
+            if m.type == Gst.MessageType.ELEMENT and m.src.get_name() == "nivmic":
+                v = _numeros(m.get_structure().to_string(), "rms")
+                evento("mic", n=round(min(max((max(v) + 60) / 60, 0), 1), 2) if v else 0) if JSON else None
+            elif m.type == Gst.MessageType.ERROR and mic["bin"] is not None and m.src.has_ancestor(mic["bin"]):
+                # o microfone falhou: a rádio continua, só sem ele
+                tira_mic()
+                vsom.set_property("volume", 1.0)
+                mic["modo"] = "so_rokuon"
+                if JSON:
+                    evento("modo", modo="so_rokuon")
+                    evento("mic_erro", texto=f"microfone: {m.parse_error()[0].message}")
+            elif m.type == Gst.MessageType.ERROR:
                 erro["msg"] = m.parse_error()[0].message
                 laco.quit()
             elif m.type == Gst.MessageType.EOS and teste:  # o arquivo de teste toca em volta
@@ -3337,6 +3392,9 @@ def cmd_radio(a):
                 try:
                     d = json.loads(linha)
                 except ValueError:
+                    continue
+                if "mic" in d:  # o modo do som: só o ROKUON, ROKUON baixo + microfone, só o microfone
+                    GLib.idle_add(muda_mic, str(d["mic"]))
                     continue
                 if "chat" in d:  # você respondendo, pelo rokuon
                     fala(str(d.get("quem") or "rokuon")[:40], d["chat"], dono=True)
@@ -3722,7 +3780,8 @@ def quadros_logo(svg, larg, alt, fundo, n=24, modo="sextantes", brilho=None):
 
 def cmd_motor(a):
     """Toca áudio e decodifica capas para a interface. Lê um comando JSON por linha no stdin:
-    toca {uri, prox, n, seg, pausado}, prox {uri}, pausa, busca {seg}, volume {v}, para, capa {id, arq, larg, alt},
+    toca {uri, prox, n, seg, pausado}, prox {uri}, pausa, busca {seg}, volume {v}, radio {liga} (manda o som
+    só do ROKUON para a rádio), para, capa {id, arq, larg, alt},
     espectro {liga}, niveis {liga}, logo {id, svg, larg, alt, fundo, brilho}, virada {id, de, para, larg, alt, fundo},
     disco_vinil {id, selo} (o disco do vinil com a arte no selo: devolve os PNGs).
     Escreve eventos: pos, trocou (passou sozinho para a próxima), fim, erro, capa e, com o
@@ -3753,18 +3812,59 @@ def cmd_motor(a):
     if nivel is not None:
         nivel.set_property("interval", 50 * Gst.MSECOND)
         nivel.set_property("post-messages", False)
-    if espectro is not None and nivel is not None:
+    # o filtro de áudio fica antes do volume do playbin, e leva a derivação da rádio: uma cópia só do
+    # som do ROKUON (nada do resto do computador), no volume cheio, que a válvula deixa passar só
+    # com a rádio no ar
+    def faz(fabrica, **prop):
+        e = Gst.ElementFactory.make(fabrica, None)
+        for k, v in prop.items():
+            e.set_property(k.replace("_", "-"), v)
+        return e
+    cadeia = [e for e in (espectro, faz("audioconvert") if espectro is not None and nivel is not None else None,
+                          nivel) if e is not None]  # o spectrum e o level não aceitam os mesmos formatos
+    derivacao = faz("tee")
+    radio_saida = RadioSaida(socket_radio()) if RadioSaida.pode() else None
+    valvula = None
+    if radio_saida is not None and derivacao is not None:
+        ramo = Gst.parse_bin_from_description(
+            "queue name=qr leaky=downstream max-size-buffers=0 max-size-bytes=0 max-size-time=500000000 ! "
+            "audioconvert ! audioresample ! "
+            "audio/x-raw,format=S16LE,rate=44100,channels=2,layout=interleaved ! "
+            "appsink name=sr emit-signals=true sync=true async=false drop=true max-buffers=20", True)
+        # a "válvula": uma sonda que joga fora só os buffers (a valve também descartaria os eventos de
+        # caps e segmento, que o appsink não recebe de novo ao abrir)
+        valvula = {"fechada": True}
+        ramo.get_by_name("qr").get_static_pad("src").add_probe(
+            Gst.PadProbeType.BUFFER, lambda *_: Gst.PadProbeReturn.DROP if valvula["fechada"] else Gst.PadProbeReturn.OK)
         filtro = Gst.Bin.new("filtro")
-        conversor = Gst.ElementFactory.make("audioconvert", None)  # os dois não aceitam os mesmos formatos
-        for elemento in (espectro, conversor, nivel):
-            filtro.add(elemento)
-        espectro.link(conversor)
-        conversor.link(nivel)
-        filtro.add_pad(Gst.GhostPad.new("sink", espectro.get_static_pad("sink")))
-        filtro.add_pad(Gst.GhostPad.new("src", nivel.get_static_pad("src")))
+        corpo, fila_p = [*cadeia, derivacao], faz("queue")
+        for e in (*corpo, fila_p, ramo):
+            filtro.add(e)
+        for a_, b_ in zip(corpo, corpo[1:]):
+            a_.link(b_)
+        derivacao.link(fila_p)
+        derivacao.link(ramo)
+        filtro.add_pad(Gst.GhostPad.new("sink", corpo[0].get_static_pad("sink")))
+        filtro.add_pad(Gst.GhostPad.new("src", fila_p.get_static_pad("src")))
+
+        def para_radio(s):
+            buf = s.emit("pull-sample").get_buffer()
+            radio_saida.manda(buf.extract_dup(0, buf.get_size()))
+            return Gst.FlowReturn.OK
+        ramo.get_by_name("sr").connect("new-sample", para_radio)
         pb.set_property("audio-filter", filtro)
-    elif espectro is not None or nivel is not None:
-        pb.set_property("audio-filter", espectro or nivel)
+    else:
+        if len(cadeia) > 1:
+            filtro = Gst.Bin.new("filtro")
+            for e in cadeia:
+                filtro.add(e)
+            for a_, b_ in zip(cadeia, cadeia[1:]):
+                a_.link(b_)
+            filtro.add_pad(Gst.GhostPad.new("sink", cadeia[0].get_static_pad("sink")))
+            filtro.add_pad(Gst.GhostPad.new("src", cadeia[-1].get_static_pad("src")))
+            pb.set_property("audio-filter", filtro)
+        elif cadeia:
+            pb.set_property("audio-filter", cadeia[0])
     trava = threading.Lock()
     estado = {"prox": None, "trocando": False, "buf": b"", "n": None, "grupos": None}
     laco = GLib.MainLoop()
@@ -3870,6 +3970,9 @@ def cmd_motor(a):
         elif acao == "volume":  # de 0 a 1; ao cubo, porque o ouvido não é linear
             pb.set_property("volume", min(max(c["v"], 0), 1) ** 3)
             evento("volume", v=pb.get_property("volume"))
+        elif acao == "radio":  # liga ou desliga a cópia do som para a rádio
+            if valvula is not None:
+                valvula["fechada"] = not c.get("liga")
         elif acao == "para":
             pb.set_state(Gst.State.NULL)
             with trava:
