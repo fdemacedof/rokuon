@@ -142,6 +142,9 @@ images.
   the menu, list and cover; everything grows with the window.
 - **Photo search**: the model that reads the photos (fast 4B, better 8B, the default, or
   the strongest, 30B, which runs in RAM and takes minutes).
+- **Notifications**: under Settings → avisos (notices), pick all, none or only the checked
+  ones (player, actions, searches, radio chat, warnings), shown as a box or a bar at the
+  top, in the palette color or in red, amber, green or blue. Errors always show.
 - **Keyboard or mouse**: the arrow keys move across the whole screen and everything is
   clickable.
 - **Manual** in the style of old video game walkthroughs, under Ajuda (help).
@@ -238,6 +241,26 @@ rokuon
 On a Mac, audio CDs are read through the AIFF files the system shows in Finder (without
 cdparanoia's error correction) and the disc id comes from libdiscid. If something fails,
 the window logs the error to `~/.cache/rokuon/janela.log`.
+
+## Connecting the turntable
+
+Turntable → phono preamp → USB audio interface → computer.
+
+- **Cables:** the **white** RCA is the left channel (L, input 1) and the **red** one is the
+  right (R, input 2). Swapped, the stereo sides come out reversed.
+- **Phono preamp:** required (built into the turntable, the amplifier, or separate). Without
+  it the sound is weak, bassless and harsh in the treble.
+- **Turntable ground wire** connected to the preamp or amplifier, or you get a hum.
+- **Interface input on `line`.** Don't use **Hi-Z** (`inst`), which is for guitar and bass:
+  the signal clips. Keep **48 V** (phantom power) **off**: it is only for condenser
+  microphones and can pop or damage the gear.
+- **Gain:** set it watching the ROKUON meter, with the needle on the loudest part of the
+  record, without reaching red.
+- **Mono records:** the recording is always stereo; on a mono record both channels come out
+  nearly identical. If your interface has a **mono** switch that sums the channels at the
+  input, turn it on only for mono records (ROKUON shows whether both needles move together)
+  and off for stereo ones. When in doubt, look for the mono edition of the record on
+  MusicBrainz or Discogs: its track lengths differ from the stereo one.
 
 ## Usage
 

@@ -399,7 +399,7 @@ def radio():
         entrada = "arquivo:" + str(MOCK / "vinil" / "lado-A.flac")
     a = argparse.Namespace(entrada=entrada, taxa=int(opcao("--taxa", 48000)), kbps=int(opcao("--kbps", 192)),
                            porta=int(opcao("--porta", disco.PORTA_RADIO)), publico=False, titulo=opcao("--titulo"),
-                           artista=opcao("--artista"), capa=opcao("--capa"), cores=opcao("--cores"))
+                           artista=opcao("--artista"), capa=opcao("--capa"), cores=opcao("--cores"), mic=opcao("--mic"))
     disco.cmd_radio(a)
 
 

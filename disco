@@ -1078,6 +1078,37 @@ def cmd_entradas(a):
               f"{', '.join(f'{t / 1000:g}' for t in e['taxas'])} kHz)")
 
 
+def lista_microfones():
+    """Os microfones do sistema (Linux, pelo servidor de som): [{id, nome, padrao}]. Fora das saídas
+    (os "Monitor of…"), sem repetir, o padrão primeiro."""
+    Gst = inicia_gst()
+    mon = Gst.DeviceMonitor.new()
+    mon.add_filter("Audio/Source", None)
+    mon.start()
+    achados, vistos = [], set()
+    try:
+        for d in mon.get_devices():
+            pr = d.get_properties()
+            nome = pr.get_string("node.name") if pr is not None else None
+            if not nome or nome in vistos or "_output." in nome or d.get_display_name().startswith("Monitor of"):
+                continue
+            vistos.add(nome)
+            achados.append({"id": nome, "nome": d.get_display_name(),
+                            "padrao": bool(pr.has_field("is-default") and pr.get_value("is-default"))})
+    finally:
+        mon.stop()
+    return sorted(achados, key=lambda m: not m["padrao"])
+
+
+def cmd_microfones(a):
+    lista = lista_microfones()
+    if JSON:
+        evento("microfones", microfones=lista)
+        return
+    for m in lista:
+        print(f"{'*' if m['padrao'] else ' '} {m['id']:70} {m['nome']}")
+
+
 def socket_radio():
     """Onde a rádio espera o som do toca-discos (um socket local, só deste usuário)."""
     base = Path(os.environ.get("XDG_RUNTIME_DIR") or CACHE)
@@ -3319,7 +3350,7 @@ def cmd_radio(a):
         laco = GLib.MainLoop()
         erro = {}
 
-        mic = {"bin": None, "pad": None, "modo": "so_rokuon"}
+        mic = {"bin": None, "pad": None, "modo": "so_rokuon", "dev": getattr(a, "mic", None), "mudo": None}
         mix, vsom = p.get_by_name("mix"), p.get_by_name("vsom")
         MODOS_MIC = {"so_rokuon": 1.0, "misto": 0.3, "so_mic": 0.0}  # o volume do ROKUON em cada modo
 
@@ -3342,7 +3373,7 @@ def cmd_radio(a):
                     return False
                 try:
                     b = Gst.parse_bin_from_description(
-                        "pulsesrc ! audioconvert ! audioresample ! audio/x-raw,rate=44100,channels=2 ! "
+                        "pulsesrc" + (f" device={json.dumps(mic['dev'])}" if mic["dev"] else "") + " ! audioconvert ! audioresample ! audio/x-raw,rate=44100,channels=2 ! "
                         "level name=nivmic interval=100000000 post-messages=true", True)
                     p.add(b)
                     pad = mix.request_pad_simple("sink_%u") if hasattr(mix, "request_pad_simple") \
@@ -3355,6 +3386,7 @@ def cmd_radio(a):
                     return False
             if modo == "so_rokuon":
                 tira_mic()
+            mic["mudo"] = None
             vsom.set_property("volume", MODOS_MIC[modo])
             mic["modo"] = modo
             evento("modo", modo=modo) if JSON else None
@@ -3364,6 +3396,13 @@ def cmd_radio(a):
             if m.type == Gst.MessageType.ELEMENT and m.src.get_name() == "nivmic":
                 v = _numeros(m.get_structure().to_string(), "rms")
                 evento("mic", n=round(min(max((max(v) + 60) / 60, 0), 1), 2) if v else 0) if JSON else None
+                if v and max(v) < -100:  # silêncio digital: um microfone vivo sempre tem algum ruído
+                    mic["mudo"] = mic["mudo"] or time.monotonic()
+                    if time.monotonic() - mic["mudo"] > 4 and mic["mudo"] > 0:
+                        mic["mudo"] = -1  # avisa uma vez
+                        evento("mic_erro", texto="o microfone não está mandando som (fone Bluetooth?). Escolha outro no menu.") if JSON else None
+                elif v:
+                    mic["mudo"] = None
             elif m.type == Gst.MessageType.ERROR and mic["bin"] is not None and m.src.has_ancestor(mic["bin"]):
                 # o microfone falhou: a rádio continua, só sem ele
                 tira_mic()
@@ -3392,6 +3431,15 @@ def cmd_radio(a):
                 try:
                     d = json.loads(linha)
                 except ValueError:
+                    continue
+                if "mic_dev" in d:  # outro microfone: se está aberto, abre de novo com ele
+                    def troca_dev(dev=d["mic_dev"] or None):
+                        mic["dev"] = dev
+                        if mic["bin"] is not None:
+                            tira_mic()
+                            muda_mic(mic["modo"])
+                        return False
+                    GLib.idle_add(troca_dev)
                     continue
                 if "mic" in d:  # o modo do som: só o ROKUON, ROKUON baixo + microfone, só o microfone
                     GLib.idle_add(muda_mic, str(d["mic"]))
@@ -4447,6 +4495,7 @@ def main():
         x = s.add_parser(nome, help=ajuda, description=ajuda)
         x.set_defaults(func=func)
         return x
+    novo("microfones", cmd_microfones, "lista os microfones do sistema (para a rádio)")
     novo("tui", cmd_tui, "abre a interface no terminal (o mesmo que disco, sem argumentos)")
     novo("janela", cmd_janela, "abre a interface numa janela, com as capas em imagem (o mesmo que rokuon)")
     novo("info", cmd_info, "mostra o que há no drive (discoinfo)")
@@ -4510,6 +4559,7 @@ def main():
     x.add_argument("--entrada", required=True, help="id da entrada, tocando (o som do computador), captura:<socket> (o vinil, pela gravação) ou arquivo:<caminho>")
     x.add_argument("--taxa", type=int, default=48000)
     x.add_argument("--kbps", type=int, default=192)
+    x.add_argument("--mic", help="id do microfone da rádio (disco microfones); sem ele, o padrão do sistema")
     x.add_argument("--porta", type=int, default=PORTA_RADIO)
     x.add_argument("--publico", action="store_true", help="link pela Funnel da Tailscale, fora da rede de casa")
     x.add_argument("--titulo")

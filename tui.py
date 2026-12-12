@@ -71,9 +71,30 @@ GRUPOS = [
                                         ("iso", "◉", tr("disco → ISO")), ("mkv", "▦", tr("DVD → MKV")),
                                         ("deps", "⚙", tr("programas"))]),
     ("config", tr("configurações"), [("cores", "◐", tr("cores")), ("fonte", "A", tr("fonte")), ("idioma", "文", tr("idioma")),
-                                              ("leitor", "◎", tr("busca por foto"))]),
+                                              ("leitor", "◎", tr("busca por foto")),
+                                              ("avisos", "!", tr("avisos"))]),
 ]
 SOLTOS = [("ajuda", "?", tr("ajuda"))]
+
+# avisos que o usuário pode ligar e desligar; os erros não estão aqui: aparecem sempre
+AVISOS = [("player", tr("player: volume, ordem, aleatório")), ("acoes", tr("ações: link copiado, capa salva, lixeira")),
+          ("busca", tr("buscas: o que o rokuon está procurando")), ("radio", tr("rádio: mensagens do chat")),
+          ("avisos", tr("avisos: o que não pôde ser feito"))]
+# a cor da caixa: "paleta" segue o tema; as outras são fixas (fundo, texto)
+CORES_AVISO = [("paleta", tr("da paleta")), ("vermelho", tr("vermelho")), ("ambar", tr("âmbar")),
+               ("verde", tr("verde")), ("azul", tr("azul"))]
+FIXAS_AVISO = {"vermelho": ("#ba3c5b", "#ffffff"), "ambar": ("#ffa62b", "#1e1e1e"),
+               "verde": ("#4ebf71", "#1e1e1e"), "azul": ("#3b82c4", "#ffffff")}
+
+
+def config_avisos(cfg):
+    """A escolha dos avisos, com os padrões: todos ligados, em caixa, na cor da paleta."""
+    a = cfg.get("avisos") if isinstance(cfg.get("avisos"), dict) else {}
+    tipos = a.get("tipos") if isinstance(a.get("tipos"), dict) else {}
+    return {"modo": a.get("modo") if a.get("modo") in ("todos", "nenhum", "escolhidos") else "todos",
+            "tipos": {k: bool(tipos.get(k, True)) for k, _ in AVISOS},
+            "estilo": a.get("estilo") if a.get("estilo") in ("caixa", "barra") else "caixa",
+            "cor": a.get("cor") if a.get("cor") in dict(CORES_AVISO) else "paleta"}
 
 LOGO = next((s for s in (Path(__file__).resolve().parent / "debian" / "rokuon.svg",
                          Path("/usr/share/icons/hicolor/scalable/apps/rokuon.svg")) if s.exists()), None)
@@ -606,14 +627,21 @@ def forca_dim(cores):
     return next((f for f in (0.72, 0.78, 0.84, 0.9) if contraste(fundo.blend(texto, f), fundo) >= 4.5), 0.95)
 
 
-def tema(cores):
-    """Tema do Textual com fundo, borda, texto e destaque escolhidos, tudo em cores sólidas."""
+def tema(cores, cor_aviso="paleta"):
+    """Tema do Textual com fundo, borda, texto e destaque escolhidos, tudo em cores sólidas.
+    cor_aviso é a cor das caixas de aviso: a da paleta (destaque sobre o painel) ou uma fixa."""
     fundo, borda = Color.parse(cores["fundo"]), Color.parse(cores["borda"])
     texto, destaque = Color.parse(cores["texto"]), Color.parse(cores["destaque"])
     claro = fundo.brightness > 0.5
     mexe = fundo.darken if claro else fundo.lighten
     secundario = next((c for c in (texto.blend(fundo, f) for f in (0.25, 0.18, 0.1)) if contraste(c, fundo) >= 4.5), texto)
     nome = "rokuon-" + "".join(c.hex[1:] for c in (fundo, borda, texto, destaque))
+    if cor_aviso in FIXAS_AVISO:
+        aviso_f, aviso_t = (Color.parse(c) for c in FIXAS_AVISO[cor_aviso])
+        nome += "-" + cor_aviso
+    else:  # da paleta: o texto da cor do tema, sobre o painel, com a borda no destaque
+        aviso_f, aviso_t = mexe(0.08), texto
+    aviso_b = aviso_f if cor_aviso in FIXAS_AVISO else destaque
     return Theme(
         name=nome.lower(), primary=destaque.hex, secondary=destaque.darken(0.15).hex,
         accent="#ffa62b", warning="#ffa62b", error="#ba3c5b", success="#4ebf71",
@@ -621,7 +649,8 @@ def tema(cores):
         surface=mexe(0.04).hex, panel=mexe(0.08).hex, dark=not claro,
         # o texto secundário fica legível na fonte fina e com a tela de tubo
         variables={"borda": borda.hex, "borda-suave": borda.blend(fundo, 0.55).hex,
-                   "text-muted": secundario.hex},
+                   "text-muted": secundario.hex,
+                   "aviso-fundo": aviso_f.hex, "aviso-texto": aviso_t.hex, "aviso-borda": aviso_b.hex},
     )
 
 
@@ -1201,50 +1230,136 @@ class CaixaRadio(Horizontal):
 MODOS_MIC = [("so_rokuon", tr("só o ROKUON")), ("misto", tr("ROKUON baixo + microfone")), ("so_mic", tr("só o microfone"))]
 
 
-class Radio(ModalScreen):
-    """Liga e desliga a rádio (o vinil ou o que toca no computador) e cuida dos amigos: cada um tem
-    o próprio link, que aparece com o QR só ao cadastrar."""
-    BINDINGS = [Binding("escape", "dismiss(None)", tr("voltar")), Binding("m", "modo", tr("microfone"))]
+GRUPOS_RADIO = [
+    ("som", tr("som"), [("vinil", tr("vinil")), ("cd", tr("CD")), ("tocando", tr("o que toca no ROKUON"))]),
+    ("album", tr("álbum"), [("colecao", tr("na coleção")), ("buscar", tr("buscar por nome ou foto"))]),
+    ("amigos", tr("amigos"), [("amigos", tr("links e QR"))]),
+    ("modo", tr("modo do som"), MODOS_MIC),
+    ("mic", tr("microfone"), []),  # os microfones do sistema, achados na hora
+]
+
+
+class MenuRadio(OptionList):
+    """Os comandos da rádio, em grupos que abrem e fecham (um aberto por vez), como o menu principal."""
+
+    def __init__(self, **kw):
+        super().__init__(**kw)
+        self.aberto, self.ids = "som", []
+
+    def monta(self):
+        app = self.app
+        atual = {k: app.radio_fonte == k for k in ("tocando", "cd", "vinil")}
+        antes = self.ids[self.highlighted] if self.highlighted is not None and self.highlighted < len(self.ids) else None
+        self.clear_options()
+        self.ids = []
+        for g, nome, itens in GRUPOS_RADIO:
+            if g == "album" and app.radio_fonte not in ("vinil", "cd"):
+                continue
+            if g == "mic" and not disco.RadioSaida.pode():
+                continue
+            self.add_option(f"[b]{'▾' if g == self.aberto else '▸'} {nome}[/b]")
+            self.ids.append(("g", g))
+            if g != self.aberto:
+                continue
+            if g == "mic":
+                escolhido = app.cfg.get("radio_mic") or ""
+                itens = [("", tr("padrão do sistema"))] + [(m["id"], m["nome"]) for m in app.radio_mics]
+            for pid, rot in itens:
+                if g == "som" and pid not in app.radio_fontes():
+                    continue
+                marca = atual.get(pid, g == "modo" and app.radio.get("modo", "so_rokuon") == pid)
+                if g == "mic":
+                    marca = pid == escolhido
+                self.add_option(f"   {'✓' if marca else ' '} {rot}")
+                self.ids.append((g, pid))
+        if antes in self.ids:
+            self.highlighted = self.ids.index(antes)
+        elif self.ids:
+            self.highlighted = 0
+
+
+class Radio(Screen):
+    """A rádio para os amigos, numa tela só: comandos à esquerda (em grupos), o que está no ar e a
+    busca do álbum no meio, o chat à direita. Cada amigo tem o próprio link, que aparece com o QR
+    só ao cadastrar."""
+    BINDINGS = [Binding("escape", "app.pop_screen", tr("voltar")), Binding("m", "modo", tr("microfone"))]
 
     def compose(self) -> ComposeResult:
         app = self.app
-        with VerticalScroll(id="caixa", classes="neutra celular"):
-            yield Static(tr("[b]rádio para os amigos[/b]"))
-            yield Static(tr("cada amigo tem o próprio link; só quem tem um link ouve. o link vale até você tirar o amigo."),
-                         classes="nota")
-            ent = app.entrada_vinil() or (app.vin["entradas"] or [None])[0]
-            fontes = [(tr("o que toca aqui (CD, catálogo)"), "tocando")]
-            if ent:
-                fontes.append((tr("vinil ({x})", x=tr(ent["nome"])), "vinil"))
-            fonte = app.radio.get("fonte") if app.radio.get("fonte") in dict((v, 1) for _, v in fontes) else "tocando"
-            yield Select(fontes, value=fonte, allow_blank=False, classes="compacto", id="rd_fonte")
-            yield Static(id="rd_estado")
-            with Horizontal(classes="botoes"):
-                yield Button(tr("voltar"), id="nao")
-                yield Button(tr("● entrar no ar"), variant="primary", id="rd_liga")
-            with Horizontal(classes="botoes", id="rd_micbox"):
-                yield Button(id="rd_modo")
-                yield Static(id="rd_micnivel")
-            yield Static(id="rd_chat")
-            yield Input(placeholder=tr("responder no chat…"), id="rd_msg", classes="compacto", max_length=300)
-            yield Static(tr("[b]amigos[/b]"))
-            yield Static("…", id="rd_amigos")
-            yield Input(placeholder=tr("nome do amigo"), id="rd_nome", classes="compacto")
-            with Horizontal(classes="botoes"):
-                yield Button(tr("tirar"), id="rd_tira")
-                yield Button(tr("copiar link"), id="rd_copia")
-                yield Button(tr("+ link novo"), variant="primary", id="rd_novo")
-            yield Static(id="rd_qr")
-            yield Static(id="rd_link", classes="nota")
+        with Horizontal(id="rt"):
+            with Vertical(id="rt_esq"):
+                yield MenuRadio(id="rt_menu")
+            with Vertical(id="rt_centro"):
+                yield Static(id="rd_estado")
+                with ContentSwitcher(initial="rt_agora", id="rt_paginas"):
+                    with Vertical(id="rt_fonte"):
+                        yield Static(tr("[b]o que vai tocar na rádio?[/b]"))
+                        with Horizontal(classes="botoes"):
+                            yield Button(tr("vinil"), variant="primary", id="rt_f_vinil")
+                            yield Button(tr("CD"), variant="primary", id="rt_f_cd")
+                            yield Button(tr("o que toca no ROKUON"), id="rt_f_tocando")
+                    with Vertical(id="rt_agora"):
+                        yield Static(id="rt_tocando")
+                        with Horizontal(classes="botoes", id="rd_micbox"):
+                            yield Button(id="rd_modo")
+                            yield Static(id="rd_micnivel")
+                        with Horizontal(classes="botoes"):
+                            yield Button(tr("● entrar no ar"), variant="primary", id="rd_liga")
+                    with Vertical(id="rt_pergunta"):
+                        yield Static(tr("[b]este álbum está na sua coleção?[/b]"))
+                        with Horizontal(classes="botoes"):
+                            yield Button(tr("sim, escolher"), variant="primary", id="rt_sim")
+                            yield Button(tr("não, buscar"), id="rt_nao")
+                    with Vertical(id="rt_colecao"):
+                        yield Input(placeholder=tr("buscar: álbum, artista"), id="rt_filtro", classes="compacto")
+                        yield OptionList(id="rt_albuns", classes="lista")
+                    with VerticalScroll(id="rt_amigos"):
+                        yield Static(tr("cada amigo tem o próprio link; só quem tem um link ouve. o link vale até você tirar o amigo."),
+                                     classes="nota")
+                        yield Static("…", id="rd_amigos")
+                        yield Input(placeholder=tr("nome do amigo"), id="rd_nome", classes="compacto")
+                        with Horizontal(classes="botoes"):
+                            yield Button(tr("tirar"), id="rd_tira")
+                            yield Button(tr("copiar link"), id="rd_copia")
+                            yield Button(tr("+ link novo"), variant="primary", id="rd_novo")
+                        yield Static(id="rd_qr")
+                        yield Static(id="rd_link", classes="nota")
+            with Vertical(id="rt_dir"):
+                yield Static(tr("[b]chat[/b]"))
+                with VerticalScroll(id="rt_chat_rolagem"):
+                    yield Static(id="rd_chat")
+                yield Input(placeholder=tr("responder no chat…"), id="rd_msg", classes="compacto", max_length=300)
+        yield Footer()
 
     def on_mount(self):
         self.link = None
         self.query_one("#rd_copia", Button).display = False
+        self.app.radio_novas = 0
         if not self.app.vin["entradas"] and not self.app.vin.get("lendo"):
             self.app.vin["lendo"] = True
             self.app.le_entradas()
+        self.query_one("#rt_menu", MenuRadio).monta()
+        self.acha_microfones()
+        if self.app.radio_fonte is None and not self.app.radio.get("proc"):
+            self.pagina("rt_fonte")  # antes de tudo: o que vai tocar
         self.atualiza()
         self.le_amigos()
+
+    @work(thread=True, group="radio_mics")
+    def acha_microfones(self):
+        ev, _ = roda_json("microfones")
+        self.app.call_from_thread(self.mostra_microfones, (ev or {}).get("microfones") or [])
+
+    def mostra_microfones(self, lista):
+        self.app.radio_mics = lista
+        self.query_one("#rt_menu", MenuRadio).monta()
+
+    def on_screen_resume(self):
+        self.app.radio_novas = 0
+        self.atualiza()
+
+    def pagina(self, nome):
+        self.query_one("#rt_paginas", ContentSwitcher).current = nome
 
     @on(Button.Pressed, "#rd_copia")
     def copia_link(self):
@@ -1263,10 +1378,16 @@ class Radio(ModalScreen):
         self.app.notify(tr("link copiado."))
 
     def atualiza(self):
-        r = self.app.radio
+        app = self.app
+        r = app.radio
         no_ar = r.get("proc") is not None
         self.query_one("#rd_liga", Button).label = tr("■ sair do ar") if no_ar else tr("● entrar no ar")
-        self.query_one("#rd_fonte", Select).disabled = no_ar
+        fontes = app.radio_fontes()
+        for k in ("vinil", "cd", "tocando"):
+            self.query_one(f"#rt_f_{k}", Button).display = k in fontes
+        if not no_ar and app.radio_fonte not in (None, *fontes):  # o drive ou a interface foram desligados
+            app.radio_fonte, app.radio_alb = None, None
+            self.pagina("rt_fonte")
         if r.get("erro"):
             txt = tr("[dim]erro: {x}[/]", x=escape(minuscula(r["erro"])))
         elif no_ar and not r.get("url"):
@@ -1277,15 +1398,113 @@ class Radio(ModalScreen):
         else:
             txt = tr("fora do ar")
         self.query_one("#rd_estado", Static).update(txt)
-        conversa = r.get("chat") or []
-        log = self.query_one("#rd_chat", Static)
-        log.display = self.query_one("#rd_msg", Input).display = no_ar
-        self.query_one("#rd_micbox").display = no_ar and disco.RadioSaida.pode()
+        self.query_one("#rt_tocando", Static).update(app.radio_texto_agora())
+        self.query_one("#rd_micbox").display = disco.RadioSaida.pode()
         modo = r.get("modo", "so_rokuon")
         self.query_one("#rd_modo", Button).label = tr("som: {x}  (m)", x=dict(MODOS_MIC)[modo])
         self.nivel_mic()
-        log.update("\n".join(f"[dim]{m['hora']}[/] [b]{escape(m['quem'])}{' ♪' if m['dono'] else ''}:[/b] {escape(m['texto'])}"
-                              for m in conversa[-8:]) or tr("[dim]chat: as mensagens dos amigos aparecem aqui.[/]"))
+        conversa = r.get("chat") or []
+        self.query_one("#rd_chat", Static).update("\n".join(
+            f"[dim]{m['hora']}[/] [b]{escape(m['quem'])}{' ♪' if m['dono'] else ''}:[/b] {escape(m['texto'])}"
+            for m in conversa[-100:]) or tr("[dim]chat: as mensagens dos amigos aparecem aqui.[/]"))
+        self.query_one("#rt_chat_rolagem").scroll_end(animate=False)
+        self.query_one("#rd_msg", Input).disabled = not no_ar
+        self.query_one("#rt_menu", MenuRadio).monta()
+
+    def escolhe_fonte(self, v):
+        """vinil e CD perguntam logo se o álbum está na coleção; o que toca no ROKUON já sabe o que toca."""
+        app = self.app
+        if app.radio.get("proc"):
+            app.notify(tr("saia do ar para trocar o som."), severity="warning")
+            return
+        if v not in app.radio_fontes():
+            app.notify(tr("nenhuma entrada de áudio encontrada.") if v == "vinil" else tr("sem drive."),
+                       severity="warning")
+            return
+        app.radio_fonte, app.radio_alb = v, None
+        menu = self.query_one("#rt_menu", MenuRadio)
+        menu.aberto = "album" if v in ("vinil", "cd") else "som"
+        self.pagina("rt_pergunta" if v in ("vinil", "cd") else "rt_agora")
+        self.atualiza()
+
+    @on(Button.Pressed, "#rt_f_vinil")
+    def f_vinil(self):
+        self.escolhe_fonte("vinil")
+
+    @on(Button.Pressed, "#rt_f_cd")
+    def f_cd(self):
+        self.escolhe_fonte("cd")
+
+    @on(Button.Pressed, "#rt_f_tocando")
+    def f_tocando(self):
+        self.escolhe_fonte("tocando")
+
+    @on(OptionList.OptionSelected, "#rt_menu")
+    def escolhe_comando(self, e):
+        menu, app = self.query_one("#rt_menu", MenuRadio), self.app
+        tipo, v = menu.ids[e.option_index]
+        if tipo == "g":
+            menu.aberto = "" if menu.aberto == v else v
+            menu.monta()
+            return
+        if tipo == "som":
+            self.escolhe_fonte(v)
+        elif tipo == "album":
+            self.pagina("rt_colecao" if v == "colecao" else "rt_agora")
+            if v == "colecao":
+                self.lista_albuns()
+                self.query_one("#rt_filtro", Input).focus()
+            else:
+                self.busca_album()
+        elif tipo == "amigos":
+            self.pagina("rt_amigos")
+        elif tipo == "mic":
+            app.radio_escolhe_mic(v)
+        elif tipo == "modo":
+            if app.radio.get("proc"):
+                app.radio_modo(v)
+            else:
+                app.notify(tr("entre no ar para usar o microfone."), severity="warning")
+
+    @on(Button.Pressed, "#rt_sim")
+    def sim_na_colecao(self):
+        self.pagina("rt_colecao")
+        self.lista_albuns()
+        self.query_one("#rt_filtro", Input).focus()
+
+    @on(Button.Pressed, "#rt_nao")
+    def nao_na_colecao(self):
+        self.pagina("rt_agora")
+        self.busca_album()
+
+    def busca_album(self):
+        """A busca por nome ou foto do vinil ou do CD: o que ela achar vai para a página dos amigos."""
+        if self.app.radio_fonte == "cd":
+            self.app.foto_cd()
+        else:
+            self.app.foto_vinil()
+
+    @on(Input.Changed, "#rt_filtro")
+    def filtra_albuns(self):
+        self.lista_albuns()
+
+    def lista_albuns(self):
+        termo = unicodedata.normalize("NFKD", self.query_one("#rt_filtro", Input).value.lower())
+        termo = "".join(c for c in termo if not unicodedata.combining(c))
+        self.albuns = [a for a in self.app.biblioteca
+                       if all(t in "".join(c for c in unicodedata.normalize("NFKD", f"{a['artista']} {a['album']}".lower())
+                                           if not unicodedata.combining(c)) for t in termo.split())]
+        lista = self.query_one("#rt_albuns", OptionList)
+        lista.clear_options()
+        lista.add_options([escape(f"{dado(a['artista'])} — {a['album']}") for a in self.albuns[:300]])
+
+    @on(OptionList.OptionSelected, "#rt_albuns")
+    def escolhe_album(self, e):
+        a = self.albuns[e.option_index]
+        self.app.radio_alb = {"titulo": a["album"], "artista": dado(a["artista"]), "capa": a.get("capa")}
+        self.app.radio_info()
+        self.pagina("rt_agora")
+        self.atualiza()
 
     def nivel_mic(self):
         r = self.app.radio
@@ -1294,6 +1513,10 @@ class Radio(ModalScreen):
             return
         n = round(r.get("nivel_mic", 0) * 12)
         self.query_one("#rd_micnivel", Static).update(f"🎙 [b]{'█' * n}[/b][dim]{'░' * (12 - n)}[/]")
+
+    @on(Button.Pressed, "#rd_modo")
+    def action_modo(self):
+        self.app.radio_modo()
 
     @on(Button.Pressed, "#rd_modo")
     def action_modo(self):
@@ -1350,13 +1573,46 @@ class Radio(ModalScreen):
     def liga(self):
         if self.app.radio.get("proc"):
             self.app.desliga_radio()
+        elif self.app.radio_fonte is None:
+            self.pagina("rt_fonte")
+            return
         else:
-            self.app.liga_radio(self.query_one("#rd_fonte", Select).value)
+            self.app.liga_radio(self.app.radio_fonte)
         self.atualiza()
 
-    @on(Button.Pressed, "#nao")
-    def volta(self):
-        self.dismiss(None)
+
+class MiniRadio(Static):
+    """A rádio, fixa embaixo da tela enquanto está no ar: quem ouve, o que toca, o som e as últimas
+    mensagens. Um clique abre a rádio inteira."""
+
+    def on_click(self):
+        self.app.push_screen(Radio())
+
+    def atualiza(self):
+        app = self.app
+        r = app.radio
+        no_ar = r.get("proc") is not None
+        self.display = no_ar
+        if not no_ar:
+            return
+        quem = r.get("nomes") or []
+        ouve = trn("1 ouvindo", "{n} ouvindo", len(quem)) + (f" ({escape(', '.join(quem))})" if quem and len(quem) <= 4 else "")
+        modo = r.get("modo", "so_rokuon")
+        mic = ""
+        if modo != "so_rokuon":
+            n = round(r.get("nivel_mic", 0) * 8)
+            mic = f"  🎙 [b]{'█' * n}[/b][dim]{'░' * (8 - n)}[/]"
+        novas = f"  [b #ffffff on #d9534f] {app.radio_novas} [/]" if app.radio_novas else ""
+        linhas = [f"[b #d9534f]((·)) {tr('no ar') if r.get('url') else tr('abrindo…')}[/] · {ouve} · "
+                  f"{dict(MODOS_MIC)[modo]}{mic}{novas}"]
+        if not app.mini:
+            linhas.append(app.radio_texto_agora(curto=True))
+        conversa = (r.get("chat") or [])[-(1 if app.mini else 2):]
+        linhas += [f"[dim]{m['hora']}[/] [b]{escape(m['quem'])}{' ♪' if m['dono'] else ''}:[/b] {escape(m['texto'])}"
+                   for m in conversa]
+        t = Text.from_markup("\n".join(linhas))
+        t.no_wrap, t.overflow = True, "ellipsis"
+        self.update(t)
 
 
 class LogoDisco(Static):
@@ -2376,7 +2632,18 @@ class Discos(App):
     #rd_icone.ar { color: #d9534f; text-style: bold; }
     #rd_rotulo { width: auto; color: $text-muted; margin-right: 1; }
     #rd_texto { width: 1fr; }
-    #rd_chat { max-height: 9; margin-top: 1; }
+    #mini_radio { display: none; height: auto; border: heavy $borda-suave; padding: 0 1; background: $background; }
+    Radio #rt { height: 1fr; }
+    Radio #rt_esq { width: 32; border: heavy $borda-suave; }
+    Radio #rt_menu { height: 1fr; border: none; background: $background; }
+    Radio #rt_centro { width: 1fr; border: heavy $borda-suave; padding: 0 2; }
+    Radio #rt_dir { width: 38; border: heavy $borda-suave; padding: 0 1; }
+    Radio #rt_chat_rolagem { height: 1fr; }
+    Radio #rt_albuns { height: 1fr; }
+    Radio #rt_paginas { height: 1fr; margin-top: 1; }
+    Radio #rt_paginas > Vertical, Radio #rt_amigos { height: 100%; }
+    Radio #rt_tocando { height: auto; margin-bottom: 1; }
+    Radio #rd_micnivel { width: 1fr; padding: 1 1; }
     #disco_nada .acoes { margin-top: 1; }
     #dvd_formatos { display: none; }
     #dvd_formatos.ativa { display: block; }
@@ -2566,6 +2833,10 @@ class Discos(App):
     /* o mini player: a mesma página do player, só com o essencial, numa janela pequena */
     Screen.mini Footer, Screen.mini Header, Screen.mini #tarefa, Screen.mini #div_menu { display: none; }
     Screen.mini #agora { padding: 0 1; }
+    Toast { background: $aviso-fundo; color: $aviso-texto; border-left: outer $aviso-borda; }
+    Toast .toast--title { color: $aviso-texto; text-style: bold; }
+    #aviso_barra { display: none; height: 1; padding: 0 1; background: $aviso-fundo; color: $aviso-texto; }
+    #aviso_barra.-erro { text-style: bold; }
     Screen.mini Toast { width: 46; max-width: 60%; padding: 0 1; margin: 0; }
     Screen.mini #agora { grid-rows: 3 7; grid-gutter: 0 2; }
     Screen.mini #np_esq { height: auto; }
@@ -2636,6 +2907,8 @@ class Discos(App):
         self.np_vinil_modo, self.np_selo, self.vinil_png, self.vinil_tam = False, None, {}, None
         self.vinil_k, self._vinil_mostrado = 0, None
         self.radio = {}  # proc, fonte, url, nomes, erro
+        self.radio_fonte, self.radio_alb, self.radio_novas = None, None, 0
+        self.radio_mics = []  # os microfones do sistema, achados ao abrir a rádio  # a escolha da rádio; o álbum dito; mensagens não vistas
         self._menu_com_fila, self._larg_fila = False, 0
         self.fase_scan, self.np_titulo_txt = 0, ""
         self.lista_auto = False  # lista de álbuns recolhida sozinha (fora dela, dentro de um álbum)
@@ -2665,6 +2938,7 @@ class Discos(App):
 
     def compose(self) -> ComposeResult:
         yield Header(show_clock=True)
+        yield Static(id="aviso_barra")
         with Horizontal(id="meio"):
             with Vertical(id="lateral"):
                 yield Menu(id="menu")
@@ -2848,10 +3122,30 @@ class Discos(App):
                                     "mas demoram mais e ocupam mais memória. enter escolhe."), classes="explica")
                     yield OptionList(id="leitor_lista", classes="lista")
                     yield Static(id="leitor_nota", classes="nota")
+                with Vertical(id="avisos", classes="pagina"):
+                    yield Static(tr("quais avisos aparecem. os erros aparecem sempre."), classes="explica")
+                    with Horizontal(classes="linha"):
+                        yield Label(tr("mostrar"))
+                        yield Select([(tr("todos"), "todos"), (tr("só os marcados"), "escolhidos"),
+                                      (tr("nenhum"), "nenhum")], allow_blank=False, value="todos",
+                                     classes="compacto", id="av_modo")
+                    for k, nome in AVISOS:
+                        yield Checkbox(nome, value=True, id=f"av_{k}", classes="compacto")
+                    with Horizontal(classes="linha"):
+                        yield Label(tr("aparecem em"))
+                        yield Select([(tr("caixa"), "caixa"), (tr("barra no alto"), "barra")], allow_blank=False,
+                                     value="caixa", classes="compacto", id="av_estilo")
+                    with Horizontal(classes="linha"):
+                        yield Label(tr("cor"))
+                        yield Select([(n, k) for k, n in CORES_AVISO], allow_blank=False, value="paleta",
+                                     classes="compacto", id="av_cor")
+                    with Horizontal(classes="botoes"):
+                        yield Button(tr("testar"), id="av_teste")
                 with Rolagem(id="ajuda", classes="pagina"):
                     yield Static(escape(manual().lstrip("\n")).replace("{VERSAO}", VERSAO).replace(
                         "{README}", "[@click=app.abre_readme]github.com/fdemacedof/rokuon[/]"), id="manual")
                 yield PaginaTocando(id="agora", classes="pagina")
+        yield MiniRadio(id="mini_radio")
         with BarraTocando(id="tocando"):
             yield Letreiro(id="bt_nome")
             yield Letreiro(id="bt_comp")
@@ -2906,6 +3200,7 @@ class Discos(App):
         self.monta_fontes()
         self.monta_idiomas()
         self.monta_leitores()
+        self.monta_avisos()
         self.ajusta_layout()
         for p in self.paineis():
             self.mostra_album(p, None)
@@ -3220,6 +3515,7 @@ class Discos(App):
             "fonte": "#fonte_lista",
             "idioma": "#idioma_lista",
             "leitor": "#leitor_lista",
+            "avisos": "#av_modo",
             "ajuda": "#ajuda",
         }.get(pagina)
         if pagina == "disco":
@@ -3286,7 +3582,7 @@ class Discos(App):
     def aplica_cores(self, salva=True):
         cores = self.cfg["cores"]
         self._dim.dim_factor = forca_dim(cores)
-        t = tema(cores)
+        t = tema(cores, config_avisos(self.cfg)["cor"])
         self.register_theme(t)
         self.theme = t.name
         if getattr(self, "ponte", None):
@@ -3547,6 +3843,68 @@ class Discos(App):
         self.monta_leitores()
         self.checa_leitor()
 
+    # ---------- avisos ----------
+
+    def notify(self, message, *args, categoria=None, **kw):
+        """Os avisos passam por aqui: os erros aparecem sempre; os outros, conforme a escolha da
+        página "avisos" (todos, nenhum ou só os marcados), em caixa ou na barra do alto."""
+        sev = kw.get("severity", "information")
+        a = config_avisos(self.cfg)
+        if sev != "error":
+            cat = categoria or ("avisos" if sev == "warning" else "acoes")
+            if a["modo"] == "nenhum" or (a["modo"] == "escolhidos" and not a["tipos"].get(cat, True)):
+                return
+        if a["estilo"] == "barra":
+            barra = self.w("#aviso_barra")
+            barra.set_class(sev == "error", "-erro")
+            barra.update(("✖ " if sev == "error" else "") + str(message))
+            barra.display = True
+            if getattr(self, "_t_barra", None):
+                self._t_barra.stop()
+            self._t_barra = self.set_timer(kw.get("timeout") or (8 if sev == "error" else 4), self.esconde_barra)
+            return
+        return super().notify(message, *args, **kw)
+
+    def esconde_barra(self):
+        self.w("#aviso_barra").display = False
+
+    def monta_avisos(self):
+        a = config_avisos(self.cfg)
+        self.avisos_carregando = True
+        self.w("#av_modo", Select).value = a["modo"]
+        self.w("#av_estilo", Select).value = a["estilo"]
+        self.w("#av_cor", Select).value = a["cor"]
+        for k, _ in AVISOS:
+            self.w(f"#av_{k}", Checkbox).value = a["tipos"][k]
+            self.w(f"#av_{k}", Checkbox).disabled = a["modo"] != "escolhidos"
+        self.call_after_refresh(setattr, self, "avisos_carregando", False)
+
+    def salva_avisos(self):
+        if getattr(self, "avisos_carregando", False):
+            return
+        antes = config_avisos(self.cfg)["cor"]
+        a = {"modo": self.w("#av_modo", Select).value, "estilo": self.w("#av_estilo", Select).value,
+             "cor": self.w("#av_cor", Select).value,
+             "tipos": {k: self.w(f"#av_{k}", Checkbox).value for k, _ in AVISOS}}
+        self.cfg["avisos"] = a
+        grava_config(self.cfg)
+        for k, _ in AVISOS:
+            self.w(f"#av_{k}", Checkbox).disabled = a["modo"] != "escolhidos"
+        if a["cor"] != antes:
+            self.aplica_cores(salva=False)
+
+    @on(Select.Changed, "#av_modo, #av_estilo, #av_cor")
+    @on(Checkbox.Changed, "#avisos Checkbox")
+    def muda_avisos(self, e):
+        self.salva_avisos()
+
+    @on(Button.Pressed, "#av_teste")
+    def testa_aviso(self):
+        a = config_avisos(self.cfg)
+        modo, self.cfg["avisos"] = a["modo"], {**a, "modo": "todos"}  # o teste aparece mesmo com "nenhum"
+        self.notify(tr("assim aparece um aviso."))
+        self.cfg["avisos"] = {**a, "modo": modo}
+
     # ---------- idioma ----------
 
     def monta_idiomas(self):
@@ -3694,6 +4052,9 @@ class Discos(App):
         x = self.edicoes[k]
         self.w("#c_artista").value = x["artista"]
         self.w("#c_album").value = x["album"]
+        if self.radio_fonte == "cd" and self.radio_alb is not None or self.radio.get("fonte") == "cd":
+            self.radio_alb = {"titulo": x["album"], "artista": dado(x["artista"]), "capa": None}  # a rádio mostra o que a busca achou
+            self.radio_info()
         lista = self.w("#c_faixas")
         lista.clear_options()
         for n, seg in self.duracoes.items():
@@ -3830,7 +4191,7 @@ class Discos(App):
         self.lendo_foto = True
         self.botoes_foto(self.w("#painel_cd", PainelAlbum))
         self.notify(tr("procurando no MusicBrainz e na Wikipédia…") if isinstance(fotos, dict)
-                    else tr("lendo a foto e procurando no MusicBrainz…"))
+                    else tr("lendo a foto e procurando no MusicBrainz…"), categoria="busca")
         self.le_fotos(self.leitura, busca)
 
     def args_busca(self, fotos):
@@ -3893,7 +4254,7 @@ class Discos(App):
         self.lendo_foto = True
         self.botoes_foto(self.w("#painel_bib", PainelAlbum))
         self.notify(tr("procurando no MusicBrainz e na Wikipédia…") if isinstance(fotos, dict)
-                    else tr("lendo a foto e procurando no MusicBrainz e na Wikipédia…"))
+                    else tr("lendo a foto e procurando no MusicBrainz e na Wikipédia…"), categoria="busca")
         self.le_fotos_bib(alb, busca)
 
     @work(thread=True, group="foto")
@@ -3967,6 +4328,8 @@ class Discos(App):
             return
         args = ["radio", "--publico",
                 "--cores=" + ",".join(self.cfg["cores"][k] for k in ("fundo", "borda", "texto", "destaque"))]
+        if self.cfg.get("radio_mic"):
+            args.append(f"--mic={self.cfg['radio_mic']}")
         if fonte == "vinil":
             # o som vem da gravação (ou do medidor, que fica ligado enquanto a rádio está no ar):
             # um programa só abre a entrada, e dá para gravar com a rádio no ar
@@ -4005,8 +4368,10 @@ class Discos(App):
             self.radio["nomes"] = d.get("nomes") or []
         elif ev == "chat":
             self.radio.setdefault("chat", []).append({**d, "hora": time.strftime("%H:%M")})
-            if not d.get("dono") and not isinstance(self.screen, Radio):  # com a janela fechada: um aviso
-                self.notify(f"((·)) {escape(d.get('quem', ''))}: {escape(d.get('texto', ''))}", timeout=8)
+            if not d.get("dono") and not isinstance(self.screen, Radio):
+                self.radio_novas += 1  # a mini rádio marca; o aviso só onde ela não cabe (no mini player)
+                if self.mini:
+                    self.notify(f"((·)) {escape(d.get('quem', ''))}: {escape(d.get('texto', ''))}", timeout=8, categoria="radio")
         elif ev == "modo":
             self.radio["modo"] = d.get("modo", "so_rokuon")
             self.radio["nivel_mic"] = 0
@@ -4014,6 +4379,7 @@ class Discos(App):
             self.radio["nivel_mic"] = d.get("n", 0)
             if isinstance(self.screen, Radio):
                 self.screen.nivel_mic()
+            self.w("#mini_radio", MiniRadio).atualiza()
             return
         elif ev == "mic_erro":
             self.notify(tr("rádio: {x}", x=minuscula(msg(d.get("texto", "")))), severity="error")
@@ -4027,6 +4393,7 @@ class Discos(App):
             return
         erro = self.radio.get("erro")
         self.radio = {"erro": erro} if erro else {}
+        self.radio_alb, self.radio_novas = None, 0
         self.motor_radio()
         self.atualiza_caixa_radio()
         self.confere_medidor()  # a entrada do vinil está livre de novo
@@ -4039,20 +4406,35 @@ class Discos(App):
     def motor_radio(self):
         """O motor só manda o som para a rádio enquanto ela está no ar com a fonte do computador."""
         if self.motor and self.motor.poll() is None:
-            self.motor_cmd(c="radio", liga=bool(self.radio.get("proc")) and self.radio.get("fonte") == "tocando")
+            self.motor_cmd(c="radio", liga=bool(self.radio.get("proc")) and self.radio.get("fonte") in ("tocando", "cd"))
 
-    def radio_modo(self):
-        """Troca o som da rádio: só o ROKUON, o ROKUON baixo com o microfone, só o microfone."""
+    def radio_modo(self, novo=None):
+        """Troca o som da rádio: só o ROKUON, o ROKUON baixo com o microfone, só o microfone (sem
+        dizer qual, passa para o seguinte)."""
         proc = self.radio.get("proc")
         if not proc or proc is True or proc.poll() is not None:
             return
         ordem = [k for k, _ in MODOS_MIC]
-        novo = ordem[(ordem.index(self.radio.get("modo", "so_rokuon")) + 1) % len(ordem)]
+        novo = novo or ordem[(ordem.index(self.radio.get("modo", "so_rokuon")) + 1) % len(ordem)]
         try:
             proc.stdin.write(json.dumps({"mic": novo}) + "\n")
             proc.stdin.flush()
         except (OSError, ValueError):
             pass
+
+    def radio_escolhe_mic(self, dev):
+        """O microfone da rádio: fica na configuração e vale na hora, se ela está no ar."""
+        self.cfg["radio_mic"] = dev
+        grava_config(self.cfg)
+        proc = self.radio.get("proc")
+        if proc and proc is not True and proc.poll() is None:
+            try:
+                proc.stdin.write(json.dumps({"mic_dev": dev}) + "\n")
+                proc.stdin.flush()
+            except (OSError, ValueError):
+                pass
+        if isinstance(self.screen, Radio):
+            self.screen.atualiza()
 
     def radio_chat(self, texto):
         """Você respondendo no chat da rádio, com o seu nome."""
@@ -4079,21 +4461,28 @@ class Discos(App):
             return
         if self.radio.get("fonte") == "vinil":
             selos = self.vin.get("selos") or {}
-            d = {"titulo": self.w("#v_album").value.strip(), "artista": self.w("#v_artista").value.strip(),
-                 "faixa": tr("lado {x}", x=self.gravando) if self.gravando else "",
-                 "capa": selos.get(self.gravando) or next(iter(selos.values()), None)}
+            lado = tr("lado {x}", x=self.gravando) if self.gravando else ""
+            if self.radio_alb:  # o álbum que você disse ser da coleção
+                d = {**self.radio_alb, "faixa": lado}
+            else:
+                d = {"titulo": self.w("#v_album").value.strip(), "artista": self.w("#v_artista").value.strip(),
+                     "faixa": lado, "capa": selos.get(self.gravando) or next(iter(selos.values()), None)}
         elif self.fila:
             f = self.fila.atual()
             alb = self.album_de(f) or {}
             d = {"titulo": alb.get("album") or "", "artista": dado(f.get("artista") or alb.get("artista") or ""),
                  "faixa": dado(f.get("titulo") or ""), "capa": alb.get("capa")}
+            if self.radio_alb and self.radio.get("fonte") == "cd":  # o álbum que você disse ser o do CD
+                d.update(self.radio_alb)
         else:
             d = {"titulo": "", "artista": "", "faixa": "", "capa": None}
+        self.radio["agora"] = d
         try:
             proc.stdin.write(json.dumps(d) + "\n")
             proc.stdin.flush()
         except (OSError, ValueError):
             pass
+        self.atualiza_caixa_radio()
 
     def atualiza_caixa_radio(self):
         r, caixa = self.radio, self.w("#caixa_radio", CaixaRadio)
@@ -4102,12 +4491,36 @@ class Discos(App):
             caixa.mostra(("● " + ", ".join(quem)) if quem else tr("no ar"), no_ar=True)
         else:
             caixa.mostra("OFF")
+        self.w("#mini_radio", MiniRadio).atualiza()
         if isinstance(self.screen, Radio):
             self.screen.atualiza()
+
+    def radio_fontes(self):
+        """O que a rádio pode transmitir agora: o vinil só com uma entrada de áudio ligada, o CD só com
+        o drive presente; o que toca no ROKUON sempre."""
+        fontes = ["tocando"]
+        if self.info.get("tipo") not in (None, "sem drive", "?"):
+            fontes.insert(0, "cd")
+        if self.vin["entradas"]:
+            fontes.insert(0, "vinil")
+        return fontes
+
+    def radio_texto_agora(self, curto=False):
+        """O que a página dos amigos mostra: título, artista e faixa (ou lado)."""
+        d = self.radio.get("agora") or (self.radio_alb if self.radio_fonte in ("vinil", "cd") else None) or {}
+        titulo = " — ".join(filter(None, [d.get("titulo"), d.get("artista")]))
+        faixa = d.get("faixa") or ""
+        fonte = {"vinil": tr("vinil"), "cd": tr("CD")}.get(self.radio_fonte, tr("o que toca no ROKUON"))
+        if curto:
+            return f"♪ {escape(titulo or faixa or '—')}" + (f" · {escape(faixa)}" if titulo and faixa else "") + f"  [dim]({fonte})[/]"
+        return (f"[dim]{tr('som')}: {fonte}[/]\n\n" + (f"[b]{escape(titulo)}[/b]\n" if titulo else "")
+                + (escape(faixa) if faixa else "" if titulo else tr("[dim]nada tocando ainda[/]")))
 
     def atualiza_caixa_drive(self):
         """入 ON com o drive vazio (ou a bandeja aberta), 切 OFF sem drive; com disco, o título."""
         tipo, info = self.info.get("tipo"), self.info
+        if isinstance(self.screen, Radio):
+            self.screen.atualiza()
         rotulo = info.get("rotulo") or tr("sem rótulo")
         caixa = self.w("#caixa_drive", CaixaDrive)
         if tipo == "cd":
@@ -4437,7 +4850,7 @@ class Discos(App):
             self.mostra_videos(self.w("#painel_video", PainelVideo).video)
             nome = dict(ORDENS_VIDEOS)[self.ordem_videos]
         grava_config(self.cfg)
-        self.notify(tr("ordem: {x}", x=tr(nome)), timeout=2)
+        self.notify(tr("ordem: {x}", x=tr(nome)), timeout=2, categoria="player")
 
     def action_filtra(self):
         """f troca o filtro rápido da lista à vista. Não fica guardado: um filtro esquecido
@@ -5105,7 +5518,7 @@ class Discos(App):
                                           text=True, errors="replace")
             threading.Thread(target=self.le_motor, args=(self.motor,), daemon=True).start()
         try:
-            if novo and self.radio.get("proc") and self.radio.get("fonte") == "tocando" and c.get("c") != "radio":
+            if novo and self.radio.get("proc") and self.radio.get("fonte") in ("tocando", "cd") and c.get("c") != "radio":
                 self.motor.stdin.write(json.dumps({"c": "radio", "liga": True}) + "\n")  # a rádio já está no ar
             if novo and self.volume != 100 and c.get("c") != "volume":  # um motor novo começa no máximo
                 self.motor.stdin.write(json.dumps({"c": "volume", "v": self.volume / 100}) + "\n")
@@ -5405,7 +5818,6 @@ class Discos(App):
         self.ajusta_np()
         self.atualiza_tela(tudo=True)
         self.atualiza_espectro()
-        self.notify(tr("visualização: {x}. v troca.", x=dict(VISUAIS)[self.visuais[tipo]]), timeout=3)
 
     def mostra_visual(self):
         """Deixa à direita só o visual escolhido, e a lista e os créditos à esquerda."""
@@ -5482,7 +5894,7 @@ class Discos(App):
             return
         self.muda_volume(self.volume + passo)
         if not self.np_aberto:  # no player, o visor já mostra
-            self.notify(tr("volume: {n}%", n=self.volume), timeout=1.5)
+            self.notify(tr("volume: {n}%", n=self.volume), timeout=1.5, categoria="player")
 
     def muda_volume(self, v):
         self.volume = max(0, min(100, int(v)))
@@ -5496,7 +5908,7 @@ class Discos(App):
         if isinstance(self.screen, ModalScreen):
             return
         if not self.fila:
-            self.notify(tr("nada tocando."), timeout=3)
+            self.notify(tr("nada tocando."), timeout=3, categoria="player")
             return
         self.muda_mini(not self.mini)
 
@@ -5868,7 +6280,7 @@ class Discos(App):
         prox = self.fila.proxima()
         self.motor_cmd(c="prox", uri=prox["uri"] if prox else None)
         self.atualiza_tocando()
-        self.notify(tr("random 入 ON") if self.fila.aleatorio else tr("random 切 OFF"))
+        self.notify(tr("random 入 ON") if self.fila.aleatorio else tr("random 切 OFF"), categoria="player")
 
     def faixas_de(self, lista):
         if isinstance(lista.parent, PainelAlbum):
@@ -6545,6 +6957,8 @@ class Discos(App):
 
     def mostra_entradas(self, lista):
         self.vin["entradas"] = lista
+        if isinstance(self.screen, Radio):
+            self.screen.atualiza()
         sel = self.w("#v_entrada", Select)
         antes = self.cfg.get("vinil_entrada")
         sel.set_options([(tr(e["nome"]), e["id"]) for e in lista])
@@ -6898,7 +7312,7 @@ class Discos(App):
         self.lendo_foto = True
         self.atualiza_vinil()
         self.notify(tr("procurando no MusicBrainz, no Discogs e na Wikipédia…") if isinstance(fotos, dict)
-                    else tr("lendo a foto e procurando no MusicBrainz, no Discogs e na Wikipédia…"))
+                    else tr("lendo a foto e procurando no MusicBrainz, no Discogs e na Wikipédia…"), categoria="busca")
         self.le_foto_vinil(busca)
 
     @work(thread=True, group="foto")
@@ -6945,6 +7359,8 @@ class Discos(App):
         if n != self.w("#v_nlados", Select).value:
             self.w("#v_nlados", Select).value = n
         self.atualiza_vinil()
+        if self.radio.get("fonte") == "vinil":
+            self.radio_info()
 
     def edicao_vinil(self):
         k = self.w("#v_edicao", Select).value

@@ -135,6 +135,9 @@ verdade.
   menu, lista e capa; tudo cresce com a janela.
 - **Busca por foto**: o modelo que lê as fotos (rápido 4B, melhor 8B, o padrão, ou o mais
   forte, 30B, que roda na memória e leva minutos).
+- **Avisos**: em Configurações → avisos, escolha todos, nenhum ou só os marcados (player,
+  ações, buscas, chat da rádio, avisos), em caixa ou numa barra no alto, na cor da paleta
+  ou em vermelho, âmbar, verde ou azul. Os erros aparecem sempre.
 - **Teclado ou mouse**: as setas andam pela tela inteira e tudo é clicável.
 - **Manual** no estilo dos detonados antigos, em Ajuda.
 
@@ -231,6 +234,26 @@ rokuon
 No Mac o CD de áudio é lido pelos AIFF que o sistema mostra no Finder (sem a correção de erros
 do cdparanoia) e o id do disco vem do libdiscid. Se algo falhar, a janela guarda o erro em
 `~/.cache/rokuon/janela.log`.
+
+## Ligar o toca-discos
+
+Toca-discos → pré de fono → interface de áudio USB → computador.
+
+- **Cabos:** o RCA **branco** é o canal esquerdo (L, entrada 1) e o **vermelho** é o direito (R,
+  entrada 2). Trocados, os lados do estéreo saem invertidos.
+- **Pré de fono:** obrigatório (embutido no toca-discos, no amplificador ou à parte). Sem ele o
+  som sai fraco, sem graves e com agudos exagerados.
+- **Fio de terra** do toca-discos ligado no pré ou no amplificador, senão aparece um zumbido.
+- **Entrada da interface em `line`.** Não use **Hi-Z** (`inst`), que é para guitarra e baixo:
+  o sinal estoura. Deixe o **48 V** (phantom power) **desligado**: ele é só para microfones
+  de condensador e pode estalar ou danificar o equipamento.
+- **Ganho:** ajuste olhando o medidor do ROKUON, com a agulha no trecho mais alto do disco,
+  sem chegar ao vermelho.
+- **Disco mono:** a gravação é sempre estéreo; num disco mono os dois canais saem quase
+  iguais. Se a interface tem uma chave **mono** que soma os canais na entrada, ligue-a só
+  para discos mono (o ROKUON mostra se os dois ponteiros andam iguais) e desligue nos
+  estéreo. Na dúvida, procure a edição mono do disco no MusicBrainz ou no Discogs: as
+  durações das músicas diferem da estéreo.
 
 ## Uso
 
